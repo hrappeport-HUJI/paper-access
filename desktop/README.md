@@ -14,12 +14,36 @@ UV_PROJECT_ENVIRONMENT="$DEST/runtime" uv sync --python 3.12 --locked --no-dev -
 
 Omit `--register-chrome` for packaging alone. Registration places one host description in Chrome’s per-user NativeMessagingHosts folder. It does not start Chrome, enable a site or modify your profile. The packages contain local paths. Build on each machine and do not share the generated ZIP or MCPB.
 
-1. In your chosen Chrome profile, visit `chrome://extensions`, turn on Developer mode and choose **Load unpacked**. Select the generated `chrome` directory. Click Paper Access, enable only the publishers you want and check for **Local reader connected**. If the host was restarted, reopen the popup. Keep the profile running.
+1. In your chosen Chrome profile, visit `chrome://extensions`, turn on Developer mode and choose **Load unpacked**. Select the generated `chrome` directory. On the setup page choose **Enable all three** and approve Chrome’s single site-access request, or pick sites separately. Check for **Local reader connected**. You can close setup and change any site later from the extension popup. There is no permission prompt per paper. If the host was restarted, reopen the popup. Keep the profile running.
 2. In Claude Desktop, open Settings → Desktop app → Extensions → Manage → Advanced settings → Install Extension. Select `paper-access.mcpb`. See [Claude’s desktop extension guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop).
 3. In a supported ChatGPT Desktop workspace use the personal plugin import or Plugin Creator with the generated `chatgpt` folder. The ZIP contains a portable Agent Plugins manifest, MCP configuration and skill. If the workspace blocks local MCP plugins, the ZIP cannot override that restriction. See [ChatGPT plugin availability](https://help.openai.com/en/articles/20001256-plugins-in-chatgpt).
 4. In a new conversation request a specific DOI and figure using paper-access. An MCP client that supports local commands can launch `$DEST/runtime/bin/paper-access-mcp` with Poppler on PATH. Check the source and version. A result via `chrome` was just captured. A result via `browser_cache` reuses a previous capture.
 
 Use `route=browser` when an open version is insufficient. Auto can ask Chrome after other routes miss the paper. A partial or different edition can still need an explicit browser request. Sign in directly through the university if necessary, return to the article and retry. Login and challenge pages are never scripted. Off-campus sign-in has not been verified. The extension supports exact article URLs and same-site PNAS and Science supplement PDFs from verified manifests, up to 16 MB. Redirecting downloads and other formats can require manual retrieval. Nature supplement links use the direct reader.
+
+### Local registration without screen access
+
+Choose **one registration per app**. As an alternative to importing the Claude MCPB, add the following server entry under `mcpServers` in Claude Desktop's developer configuration, preserving existing settings. Replace the path with your actual absolute path. Quit and reopen Claude to pick up the change.
+
+```json
+{
+  "paper-access": {
+    "command": "/bin/sh",
+    "args": ["/Users/your-name/Library/Application Support/Paper Access/claude/run"]
+  }
+}
+```
+
+Where ChatGPT Desktop includes the plugin CLI, register the generated folder locally and check the installed flag. This installs into the desktop Codex runtime. Check availability in your actual ChatGPT conversation before relying on it. It does not enable web or mobile access.
+
+```sh
+CLI="/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+"$CLI" plugin marketplace add "$DEST"
+"$CLI" plugin add paper-access@paper-access-local
+"$CLI" plugin list --marketplace paper-access-local
+```
+
+To undo this setup, remove only the paper-access server entry from Claude Desktop. Use the same CLI with `plugin remove paper-access@paper-access-local`, then `plugin marketplace remove paper-access-local`. Remove the desktop packages before deleting their local runtime.
 
 ## What you trust
 

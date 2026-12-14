@@ -40,6 +40,15 @@ async def run(build):
         manifest = ext / "manifest.json"
         data = json.loads(manifest.read_text())
         # Pre-grant PNAS only to the test copy, never a real profile.
+        # Retain the original list of selectable sites for the popup. Chrome
+        # drops PNAS from optional_host_permissions once the fixture pre-grants it.
+        popup = ext / "publishers.js"
+        popup.write_text(
+            popup.read_text().replace(
+                "chrome.runtime.getManifest().optional_host_permissions",
+                json.dumps(data["optional_host_permissions"]),
+            )
+        )
         data["host_permissions"] = [data["optional_host_permissions"].pop(1)]
         manifest.write_text(json.dumps(data))
         profile = base / "profile"
@@ -69,8 +78,19 @@ async def run(build):
                         await r.abort()
 
                 await ctx.route("https://**/*", route)
-                page = await ctx.new_page()
-                await page.goto(origin + "publishers.html")
+
+                # Verify first-run onboarding appears without a toolbar click.
+                async def onboarding():
+                    while True:
+                        for tab in ctx.pages:
+                            if tab.url == origin + "publishers.html":
+                                return tab
+                        await asyncio.sleep(0.05)
+
+                page = await asyncio.wait_for(onboarding(), timeout=8)
+                await page.get_by_role("button", name="Enable all three").wait_for(
+                    timeout=5000
+                )
                 await page.get_by_text("Local reader connected", exact=True).wait_for(
                     timeout=8000
                 )

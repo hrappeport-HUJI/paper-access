@@ -116,6 +116,28 @@ def build(dest, python, register=False):
     )
     (skill / "SKILL.md").write_text(guide)
     archive(plugin, dest / "paper-access-chatgpt.zip")
+    # ChatGPT Desktop ships a CLI that can register a local plugin source.
+    # Keep it on this machine. No upload or shared marketplace is needed.
+    marketplace = dest / ".agents" / "plugins"
+    marketplace.mkdir(parents=True, exist_ok=True)
+    write(
+        marketplace / "marketplace.json",
+        {
+            "name": "paper-access-local",
+            "interface": {"displayName": "Paper Access on this Mac"},
+            "plugins": [
+                {
+                    "name": NAME,
+                    "source": {"source": "local", "path": "./chatgpt"},
+                    "policy": {
+                        "installation": "AVAILABLE",
+                        "authentication": "ON_INSTALL",
+                    },
+                    "category": "Research",
+                }
+            ],
+        },
+    )
     if register:
         path = (
             Path.home()

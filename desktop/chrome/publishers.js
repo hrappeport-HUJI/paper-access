@@ -1,29 +1,58 @@
 const status = document.querySelector("[role=status]");
+const enableAll = document.querySelector("#all");
+const origins = chrome.runtime.getManifest().optional_host_permissions;
+const controls = new Map();
+let revision = 0;
+
+// Always show Chrome's actual grants, including after a declined prompt or
+// changes made in another window. Discard stale connection checks.
 async function refresh() {
-  status.textContent = "Connecting to local reader…";
-  let connected = false;
-  for (let i = 0; i < 6 && !connected; i++) {
-    connected = await chrome.runtime.sendMessage("status");
-    if (!document.querySelector("input:checked")) break;
+  const current = ++revision;
+  const enabled = await Promise.all(origins.map(origin =>
+    chrome.permissions.contains({origins: [origin]})));
+  if (revision !== current) return;
+  origins.forEach((origin, i) => { controls.get(origin).checked = enabled[i]; });
+  enableAll.hidden = enabled.every(Boolean);
+  if (!enabled.some(Boolean)) {
+    status.textContent = "Choose all three or select individual sites.";
+    return;
   }
-  status.textContent = connected ? "Local reader connected" : "Reader disconnected · enable a site and check the local installation.";
+  status.textContent = "Connecting to local reader…";
+  for (let i = 0; i < 6; i++) {
+    const ready = await chrome.runtime.sendMessage("status").catch(() => false);
+    if (revision !== current) return;
+    if (ready) {
+      status.textContent = "Local reader connected";
+      return;
+    }
+  }
+  status.textContent = "Check the local installation, then reopen Paper Access.";
 }
-for (const origin of chrome.runtime.getManifest().optional_host_permissions) {
+
+// Request the full set directly inside the click gesture, with no intermediate
+// reads or background requests. A denial must never trigger individual prompts.
+async function change(sites, enable) {
+  const grant = {origins: sites};
+  try {
+    if (enable) await chrome.permissions.request(grant);
+    else await chrome.permissions.remove(grant);
+    await refresh();
+  } catch {
+    await refresh();
+    status.textContent = "Chrome could not change site access. Check extension settings.";
+  }
+}
+
+enableAll.onclick = () => change(origins, true);
+for (const origin of origins) {
   const label = document.createElement("label");
   const control = document.createElement("input");
-  const grant = {origins: [origin]};
   control.type = "checkbox";
-  control.checked = await chrome.permissions.contains(grant);
-  control.onchange = async () => {
-    try {
-      if (control.checked) await chrome.permissions.request(grant);
-      else await chrome.permissions.remove(grant);
-    } finally {
-      control.checked = await chrome.permissions.contains(grant);
-      await refresh();
-    }
-  };
+  controls.set(origin, control);
+  control.onchange = () => change([origin], control.checked);
   label.append(control, new URL(origin).hostname);
   document.querySelector("#sites").append(label);
 }
+chrome.permissions.onAdded.addListener(refresh);
+chrome.permissions.onRemoved.addListener(refresh);
 await refresh();

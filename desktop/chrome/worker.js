@@ -24,7 +24,12 @@ async function connect() {
   }
 }
 chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+chrome.runtime.onInstalled.addListener(({reason}) => {
+  if (reason === "install") {
+    chrome.tabs.create({url: chrome.runtime.getURL("publishers.html")});
+  }
+  connect();
+});
 chrome.permissions.onAdded.addListener(connect);
 chrome.permissions.onRemoved.addListener(connect);
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {

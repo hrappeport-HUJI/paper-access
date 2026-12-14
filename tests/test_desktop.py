@@ -25,6 +25,12 @@ PDF = "https://www.pnas.org/doi/suppl/" + DOI + "/suppl_file/si.pdf"
 def test_host_roundtrip_and_origin(tmp_path):
     out = tmp_path / "build"
     subprocess.run([sys.executable, "desktop/build.py", str(out)], check=True)
+    marketplace = json.loads((out / ".agents/plugins/marketplace.json").read_text())
+    [entry] = marketplace["plugins"]
+    plugin = out / entry["source"]["path"]
+    assert marketplace["name"] == "paper-access-local"
+    assert entry["source"]["source"] == "local"
+    assert json.loads((plugin / "plugin.json").read_text())["name"] == entry["name"]
     config = json.loads((out / (companion.HOST + ".json")).read_text())
     assert len(config["allowed_origins"]) == 1
     host = config["path"]

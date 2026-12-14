@@ -103,3 +103,11 @@ Under the ignored .local directory, keep a reference JSON array of objects with 
 ```
 
 For a prospective comparison, freeze the task list before new runs. Compare native alone, native plus cold retrieval without the library, and native plus warm retrieval. Record edition, successful and broken prior answers, time to first evidence, total time, tool payload and provider usage separately. Use another held-out sample for generalization.
+
+### Seven shared misses revisited on campus
+
+We recaptured the seven papers through T3 in a fresh cache with no local library index. This evaluated precisely the field missed by all three native agents on each paper. All four Figure 3 caption starts and all three physical page-two excerpts matched the six-word PDF references. All three filenames also matched. The supplementary PDFs had 13, 21 and 53 pages with extractable text. Summed browser helper durations were 62.718 seconds, including the PDF steps. The two subscription Nature-family pages displayed the HUJI access banner.
+
+The registered Claude Desktop server command and the locally installed ChatGPT desktop plugin command each returned all seven matches from this isolated cache over stdio MCP. Seven responses used 1,914 o200k_base tokens per client, with 320 tokens allowed per call. Timings for those calls were 174 and 152 ms respectively, including first-use tokenizer initialization within each server, excluding MCP startup, model inference and browser acquisition.
+
+This is a targeted recovery test. T3 performed the live browser work. The replay launched each configured server directly, with neither a desktop chat nor a model in the loop. It does not measure how reliably the desktop apps select the tool, or establish that the independent Chrome extension can complete the same live requests.

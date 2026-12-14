@@ -40,6 +40,11 @@ def count(text):
 def resolve(store, doi, row, route):
     problems = {}
     with store.lock(doi):
+        if route in ("auto", "offline", "browser"):
+            if doc := store.cached(doi, browser=True):
+                return doc, "browser_cache", problems
+            if route == "browser":
+                return None, "browser", problems
         if route in ("auto", "offline"):
             if doc := store.cached(doi):
                 return doc, "cache", problems
@@ -65,9 +70,20 @@ def resolve(store, doi, row, route):
 
 
 def manifest(doc, row):
-    items = list(doc.supplements if doc else [])
+    items = [dict(item) for item in doc.supplements] if doc else []
     for item in row.get("supplements", []):
-        if item not in items:
+        match = next(
+            (
+                f
+                for f in items
+                if item.get("file")
+                and (f.get("file") or f.get("url", "").split("/")[-1]) == item["file"]
+            ),
+            None,
+        )
+        if match is not None:
+            match.update(item)
+        elif item not in items:
             items.append(item)
     return items
 
@@ -94,7 +110,7 @@ def evidence(doc, part):
     return []
 
 
-def read_supplement(store, doi, item, row, route):
+def read_supplement(store, doi, item, row, route, *, browser_pdf=None):
     """Only fetch files from publisher/PMC manifests. Return page text, never execute media."""
     name = item.get("file") or item.get("url", "").split("/")[-1]
     if not name.lower().endswith(".pdf"):
@@ -108,6 +124,12 @@ def read_supplement(store, doi, item, row, route):
         if not path.is_file() or path.stat().st_size > 16_000_000:
             return None
         key = source + str(path.stat().st_mtime_ns)
+    elif url.startswith(
+        ("https://www.science.org/doi/suppl/", "https://www.pnas.org/doi/suppl/")
+    ):
+        key = url
+        # These links belong to the signed-in browser. Do not re-fetch them.
+        route = "offline"
     elif url.startswith(
         (
             "https://pmc-oa-opendata.s3.amazonaws.com/PMC",
@@ -123,7 +145,9 @@ def read_supplement(store, doi, item, row, route):
     )
     if cached.exists():
         return json.loads(cached.read_text())
-    if item.get("local"):
+    if browser_pdf is not None:
+        raw = browser_pdf
+    elif item.get("local"):
         raw = path.read_bytes()
     elif route == "offline":
         return None
@@ -164,10 +188,21 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
         part.startswith("supplement")
         and row.get("supplements")
         and route == "auto"
-        and not store.cached(doi)
+        and not store.cached(doi, browser=True)
     ):
         route = "offline"
     doc, via, issues = resolve(store, doi, row, route)
+    if (
+        doc
+        and via == "browser_cache"
+        and route in {"auto", "offline"}
+        and re.fullmatch(r"page \d+", part, re.IGNORECASE)
+    ):
+        alternate = store.cached(doi)
+        if not alternate or alternate.source != "local":
+            alternate = store.local(doi, row)
+        if alternate and evidence(alternate, part):
+            doc, via = alternate, "local"
     extras = manifest(doc, row)
     result = {
         "doi": doi,
@@ -188,6 +223,10 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
             result["revision"] = doc.text_sha256[:12]
     else:
         result.update(huji=huji_link(doi), issues=issues)
+        if route != "offline" and not publisher(doi).startswith("https://doi.org/"):
+            result["browser_url"] = publisher(doi)
+            if route == "browser":
+                result["status"] = "browser_required"
         if route in {"auto", "open"} and "retracted" not in issues.values():
             links, _ = attempt(alternatives, doi)
             if links:
@@ -224,6 +263,18 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
             sections = evidence(doc, part)
         if not sections:
             result["status"] = "part_not_found"
+            if (
+                requested
+                and index < len(extras)
+                and item.get("file", "").lower().endswith(".pdf")
+                and item.get("url", "").startswith(
+                    (
+                        "https://www.science.org/doi/suppl/",
+                        "https://www.pnas.org/doi/suppl/",
+                    )
+                )
+            ):
+                result.update(status="browser_supplement_required", number=index + 1)
         else:
             text = "\n\n".join(f"## {k}\n{v}" for k, v in sections)
             result["part"] = part

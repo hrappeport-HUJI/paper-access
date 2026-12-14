@@ -77,19 +77,25 @@ class Store:
     def path(self, doi):
         return self.root / (hashlib.sha256(doi.encode()).hexdigest() + ".json")
 
-    def cached(self, doi):
+    def browser_path(self, doi):
+        return self.path(doi).with_suffix(".browser.json")
+
+    def cached(self, doi, *, browser=False):
+        path = self.browser_path(doi) if browser else self.path(doi)
         with suppress(FileNotFoundError, ValueError, TypeError):
-            doc = Document(**json.loads(self.path(doi).read_text()))
+            doc = Document(**json.loads(path.read_text()))
             if doc.doi == doi:
                 return doc
         return None
 
-    def save(self, doc):
+    def save(self, doc, *, browser=False):
         doc.extracted_utc = datetime.now(UTC).isoformat(timespec="seconds")
         doc.text_sha256 = hashlib.sha256(
             json.dumps(doc.sections, ensure_ascii=False).encode()
         ).hexdigest()
-        safe_write(self.path(doc.doi), doc.record())
+        safe_write(
+            self.browser_path(doc.doi) if browser else self.path(doc.doi), doc.record()
+        )
 
     def local(self, doi, row):
         paths = row.get("papers", [])

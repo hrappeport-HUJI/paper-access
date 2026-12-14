@@ -22,12 +22,13 @@ def get_paper(
     part: str = "overview",
     budget: int = 1200,
     offset: int = 0,
-    route: Literal["auto", "offline", "open", "campus"] = "auto",
+    route: Literal["auto", "offline", "open", "campus", "browser"] = "auto",
 ) -> str:
     """Get one DOI. Use overview, full_text, supplements, supplement N (PDF), a heading or Page N.
     Budget is 256–16000 o200k tokens. Continue using next_offset. Local PDFs return page hits.
     Auto checks local copies first. Campus requests Nature HTML directly, open uses OpenAlex and PMC.
-    For unresolved papers try returned links in a signed-in browser. Leave login to the user.
+    Browser reads a rendered capture or returns browser_required. Use the paper-access skill
+    to capture browser_url via T3 on a miss. Leave login to the user.
     """
     return encode(get(store, doi, part, budget, offset, route))
 

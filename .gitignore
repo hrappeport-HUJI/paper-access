@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.egg-info/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+.cache/
+.local/
+.env*
+*.pdf
+*.sqlite*
+*.jsonl
+*.xml
+*.html
+*.zip
+.DS_Store
+
+# Local design archive contains personal context
+council/

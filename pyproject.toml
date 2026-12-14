@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "paper-access"
+version = "0.1.0"
+description = "Retrieve DOI evidence on the user's machine with bounded review output"
+requires-python = ">=3.12"
+dependencies = [
+  "beautifulsoup4>=4.12,<5", "defusedxml>=0.7", "lxml>=5", "requests>=2.32,<3",
+  "tiktoken>=0.10,<1", "mcp>=1.12,<2"
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12"]
+
+[project.scripts]
+paper-access = "paper_access.cli:main"
+paper-access-mcp = "paper_access.server:main"
+
+[tool.setuptools]
+packages = ["paper_access"]

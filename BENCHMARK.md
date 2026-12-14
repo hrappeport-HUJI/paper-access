@@ -31,3 +31,43 @@ The compact response carries availability information. Answering substantive que
 - Direct HTTP checks on PNAS and Science earlier encountered challenges. Hosted web search had the PNAS body. No direct HTTP support is claimed for those publishers. Europe PMC timed out on a test article that the NLM dataset supplied.
 
 These are individual observations. The tests establish that the local route can add evidence. They do not measure relative coverage against GPT, Claude or Gemini. The next evaluation should use held-out articles, matched prompts and budgets, signed-in browser baselines, verified body-only facts, supplement references, elapsed time and actual per-provider usage. Record each provider separately. Require retained successes, additional verified successes, no silent version substitutions and no extra requests for already-solved cases.
+
+## Paired browser pilot · 14 December 2026
+
+Six further articles, two per publisher across Nature-family journals, PNAS and Science, were tested on the HUJI network. Each task asked for the first six words of the main text and of Figure 2's caption, plus one supplementary filename when present. References came from direct inspection of the published browser pages, independently of the cache reader. The body and figure test checks retrieval and section selection. It does not establish scientific comprehension, complete extraction, image interpretation or performance on arbitrary paywalls.
+
+### Results by agent
+
+| Agent | Native body | Native Fig. 2 | Native both | Cached both | Native → cached filename |
+|---|---:|---:|---:|---:|---:|
+| Astra 6.3 | 5/6 | 5/6 | 5/6 | 6/6 | 1/5 → 5/5 |
+| Opus 5.5 | 3/6 | 3/6 | 3/6 | 6/6 | 0/5 → 5/5 |
+| Gemini Neon | 2/6 | 6/6 | 2/6 | 6/6 | 0/5 → 5/5 |
+
+The primary score checks the first six normalized words of both answers, including panel labels. With exact answer length required, Opus scored 3/6 on cached reads because three correct starts contained a seventh word. Its native score includes a matching preprint, so only two passes used the published version. One additional Opus discovery-only pass was excluded after it did not attempt article fetches. Its replacement used the provider's WebFetch helpers and a local read of a fetched PDF. Neon had three search tool errors. The Astra runs used the native inherited model and did not expose an independent model identifier. The other two provider models were verified from their run records.
+
+Native agents used up to three hosted research calls per article without an interactive browser, local library or paper-access. Fresh agents read the shared captures using three 300-token requests per article. Opus and Neon used MCP. Astra used the same service via CLI because its tool list omitted MCP. No answers were fed to the reading agents. All successful native passage pairs were retained. Every agent found additional pairs. This is a small paired pilot with preloaded browser data, not an equal-cost comparison of cold pipelines.
+
+**Strong browser control.** Direct T3 browser inspection also recovered both targets for all six and filenames for the same five. The bridge adds reusable, bounded reads across agents. No coverage gain over an already successful browser was demonstrated. Two supplementary PDFs were actually downloaded and text-extracted, with nine and six readable pages respectively. The other entries were tested for discovery only. A separately tested seventh paper was excluded from all scores.
+
+### Costs and timing
+
+| Measurement | Observation |
+|---|---|
+| Native calls, Astra / Opus / Neon | 17 / 16 / 18 |
+| Agent-reported task time, native → cached | Astra 149 → 16 s, Opus about 84 → 32 s, Neon 246 → 52.9 s |
+| T3 run durations including overhead where available | Opus 104.1 → 46.6 s, Neon 269.8 → 70.1 s |
+| Transfer from six already-open tabs | 0.83–0.98 s per paper, about 5.4 s total |
+| Separate full helper calls including opening a tab | Science 3.58 s, PNAS 8.76 s |
+| Live PNAS article transfer plus first supplementary PDF from an open tab | 6.35 s |
+| Timed MCP replay of 18 requests, excluding server setup | 177 ms in total, 1.7 ms median per call |
+| Replay response text | 4,174 o200k_base tokens |
+| Corresponding extracted section text, including captions | 42,146 o200k_base tokens |
+
+Timing boundaries differ by agent. Acquisition was paid once before the three cached runs. Do not interpret the differences as end-to-end speedups. Provider-wide model tokens were unavailable. The replay count measures serialized response strings only, excluding browser work, tool schemas, reasoning and agent overhead. The longer text is a size reference, not an observed native token bill. A single Opus helper estimate was incomplete and is excluded.
+
+For a rerun, keep references and answers private under .local. Each file is a JSON array with one object per DOI. A reference has doi, base (body and caption prefixes in that order), and supp (list of publisher filenames). Each answer has doi, body, fig and supp (one filename or null). Use null for misses. The scorer checks DOI sets, word prefixes, exact length and membership in the filename list. Check edition and provenance separately.
+
+```sh
+.venv/bin/python -m paper_access.score .local/truth.json .local/*-augmented.json
+```

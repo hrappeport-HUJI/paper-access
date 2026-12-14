@@ -18,7 +18,9 @@ def main():
     cmd.add_argument("doi")
     cmd.add_argument("--part", default="overview")
     cmd.add_argument(
-        "--route", choices=["auto", "offline", "campus", "open"], default="auto"
+        "--route",
+        choices=["auto", "offline", "campus", "open", "browser"],
+        default="auto",
     )
     cmd.add_argument("--budget", type=int, default=1200)
     cmd.add_argument("--offset", type=int, default=0)

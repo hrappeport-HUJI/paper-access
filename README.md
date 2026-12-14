@@ -33,7 +33,7 @@ Indexing is optional. It reads a Markdown table with Folder, Title, Authors, Jou
 
 ### Routes and limitations
 
-Auto checks cached extractions and local PDFs before trying a supported publisher or open repository. Offline prevents article network calls. Campus forces an on-demand Nature-family article request through the machine's network. Open forces repository lookup. Forced successful reads refresh the cached edition. Other subscription publishers currently get a HUJI OpenAthens handoff on a miss. The server neither signs in nor takes browser cookies. Institution credentials stay with the user. A handoff link is not evidence of access.
+Auto prefers a validated browser capture, then earlier extractions and local PDFs before trying a supported publisher or open repository. Page requests can still use a local PDF. Offline prevents article network calls. Campus forces an on-demand Nature-family article request through the machine's network. Open forces repository lookup. Forced successful reads update the ordinary cache. A browser capture is stored separately. On a miss the server offers HUJI OpenAthens and a supported browser target, if available. The server neither signs in nor takes browser cookies. Institution credentials stay with the user. A handoff link is not evidence of access.
 
 Open retrieval uses OpenAlex metadata, [NIH NLM NCBI PubMed Central Article Datasets on AWS](https://registry.opendata.aws/ncbi-pmc/) and Europe PMC. Repository copies can differ from final published articles. OpenAlex location links are candidates. This release does not follow arbitrary PDF links. The service sends only requested identifiers on network routes. It uses no LLM.
 
@@ -41,11 +41,27 @@ A body match indicates substantial extractable text. PDF title-only matches are 
 
 Cache and index live in ~/.cache/paper-access by default. Override with PAPER_ACCESS_HOME or CLI --home. The cache contains private text and local paths and is readable to the current OS account. Use a separate cache per user. Keep this server local, and provide it only to trusted agents. Cached copies persist until refreshed or cleared. Reindexing alone does not invalidate an existing text copy.
 
+## Browser integration
+
+The T3 code-mode helper in [the skill](skills/paper-access/SKILL.md) reads visible publisher pages on www.pnas.org, www.science.org and www.nature.com. The publisher must expose the matching DOI, title and a substantial article body. The helper collects captions, section text and supplement links. It uses a fresh tab in the T3 browser profile. This profile can differ from everyday Chrome. No Chrome extension or password export is required.
+
+The MCP server cannot drive T3 on its own. The host agent runs the helper on demand. It passes chunks over a local process input stream with terminal echo disabled. The importer checks the article URL, DOI, snapshot digest, body and supplement destinations before publishing a cache entry. The digest checks transfer integrity. It cannot vouch for publisher content. A sign-in redirect or challenge may need human help. No unattended sign-in has been tested.
+
+All clients sharing the cache can then use get_paper with route browser, or run
+
+```sh
+.venv/bin/paper-access get "$DOI" --route browser --part "Figure 2" --budget 300
+.venv/bin/paper-access get "$DOI" --route browser --part supplements
+```
+
+For PNAS or Science the optional numbered PDF step clicks an exact download link and checks the browser completion record against its DOI and filename. The browser manages the original download. Extracted page text lives in the private cache. Other media are only listed. If a publisher changes its HTML, the tool can return incomplete text or a handoff.
+
 ## Checks
 
 ```sh
 .venv/bin/python -m pytest -q
 .venv/bin/ruff check paper_access tests
+node --test tests/bridge.test.mjs
 .venv/bin/python -m paper_access.benchmark /path/to/Literature/INDEX.md
 ```
 

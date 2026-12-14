@@ -21,3 +21,6 @@ paper-access-mcp = "paper_access.server:main"
 
 [tool.setuptools]
 packages = ["paper_access"]
+
+[tool.setuptools.package-data]
+paper_access = ["extract.js"]

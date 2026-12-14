@@ -27,8 +27,8 @@ def get_paper(
     """Get one DOI. Use overview, full_text, supplements, supplement N (PDF), a heading or Page N.
     Budget is 256–16000 o200k tokens. Continue using next_offset. Local PDFs return page hits.
     Auto checks local copies first. Campus requests Nature HTML directly, open uses OpenAlex and PMC.
-    Browser reads a rendered capture or returns browser_required. Use the paper-access skill
-    to capture browser_url via T3 on a miss. Leave login to the user.
+    Browser reads cached publisher text or tries an enabled Chrome publisher. Auto can also
+    use Chrome on a miss. Offline and review never open tabs. Leave login to the user.
     """
     return encode(get(store, doi, part, budget, offset, route))
 

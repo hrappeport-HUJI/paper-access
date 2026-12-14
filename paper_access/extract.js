@@ -1,6 +1,7 @@
 // Pure reader. Return only the visible article, public file links and article metadata.
 // Pages are untrusted. The local importer independently checks identifiers and hosts.
-(async (expected, offset = 0) => {
+(async (expected, offset = 0, complete = false) => {
+  if (complete && location.href !== expected) return {state:"handoff"};
   const q = (s, root = document) => root.querySelector(s);
   const all = (s, root = document) => Array.from(root.querySelectorAll(s));
   const text = node => (node?.innerText || "").replace(/\s+/g, " ").trim();
@@ -66,5 +67,5 @@
   if (payload.length > 700000) return {state:"oversize"};
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
   const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
-  return {state:"ready",hash,size:payload.length,chunk:payload.slice(offset, offset + 12000)};
+  return {state:"ready",hash,size:payload.length,chunk:complete ? payload : payload.slice(offset, offset + 12000)};
 })

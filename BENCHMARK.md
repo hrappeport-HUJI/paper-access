@@ -71,3 +71,35 @@ For a rerun, keep references and answers private under .local. Each file is a JS
 ```sh
 .venv/bin/python -m paper_access.score .local/truth.json .local/*-augmented.json
 ```
+
+## Expanded native screen · 14 December 2026
+
+Twelve additional papers from the indexed collection, disjoint from the six-paper pilot. Six Nature-family, four PNAS and two Science. This selection requires local published PDFs with verifiable figure captions. Four have a known main supplementary PDF. It is deliberately enriched for testable evidence, so these scores are not population estimates.
+
+Three fresh agents in T3 received the same DOIs and instructions without access to the library, solutions or MCP. Each had at most three hosted calls per article, up to two related URLs or queries per call. Astra used web.run, Opus used WebFetch helpers with one local read of downloaded output, and Neon had search_web only. This measures the available tools in T3. The vendors’ standalone apps and their Deep Research modes were not tested.
+
+The primary test requires six normalized words after each main Figure 2 and Figure 3 label, including panel letters. For four papers it also requires the main SI PDF filename and six opening words on physical page two, skipping a standalone page number. References were manually transcribed from published PDFs before scoring. A short heading or a matching filename alone earns no credit for missing words. Normalization lowercases and removes punctuation. Null, wrong and incomplete answers count as misses. The score checks text agreement, with no automatic proof of source provenance.
+
+| Native tools | Fig. 2 | Fig. 3 | Both | SI file | SI page | All requested fields | Calls | Agent-reported time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Astra 6.3 | 8/12 | 7/12 | 6/12 | 0/4 | 0/4 | 3/12 | 36 | 146 s |
+| Opus 5.5 | 7/12 | 4/12 | 4/12 | 2/4 | 1/4 | 3/12 | 23 | 483 s |
+| Neon | 10/12 | 6/12 | 6/12 | 3/4 | 0/4 | 3/12 | 35 | 522 s |
+
+**Challenge cohort.** Eleven papers had a miss by one or more agents. Seven had a specific field missed by all three. Four shared misses involved Figure 3. Three of these had short or differing heading continuations and one was wholly unanswered. Three shared misses involved the inside of a supplementary PDF. Two of Neon's supplied page-two answers disagreed with the PDF. Keep the one fully solved control and partial successes when checking regressions. Do not infer seven inaccessible articles. Provider errors and site challenges were included. Error-count conventions and time boundaries differ. Comparable billed token totals were unavailable.
+
+**New retrieval from this Mac.** With empty caches and no local library or Chrome extension, the service recovered four of the seven shared fields. Three Nature-family article requests returned both correct caption prefixes, two with HUJI confirmation. Each request plus a cached second figure took 1.13–1.54 s. PMC yielded one correct SI page in 4.16 s including its manifest. Another repository returned a different supplement format, and two articles remained unresolved. These targeted probes used the known failure list. They are separate from the offline control.
+
+**Offline engineering control.** With existing PDFs, a fresh temporary cache and deterministic extraction, the service recovered 24/24 caption starts, 4/4 SI filenames and 4/4 SI page openings. The 32 service calls took 9.933 s cold and 0.081 s warm and returned 8,555 and 8,550 o200k_base tokens respectively. This includes the response metadata and excludes model, tool envelope, startup, library acquisition and tokenizer initialization. A 320-token budget applies per call. The lookup and parsing rules were developed on these papers, including a fix for merged words and a new targeted supplement-page request. Treat this as a regression test, not an independent test of generalization or a model speedup.
+
+### Reproduce privately
+
+Under the ignored .local directory, keep a reference JSON array of objects with doi, fig2, fig3, supp and page2. Use null for both SI fields on unstarred tasks. Each provider file contains those keys, calls and errors as integers and optionally urls. Use distinct provider filenames. The following command prints aggregates, creates a private list of misses by field without answer text, and optionally runs the local PDF control against the existing index. Use a fresh output path each time.
+
+```sh
+.venv/bin/python -m paper_access.challenge .local/expanded/reference.json \
+  .local/expanded/astra.json .local/expanded/opus.json .local/expanded/neon.json \
+  --misses .local/expanded/next.json --local-control
+```
+
+For a prospective comparison, freeze the task list before new runs. Compare native alone, native plus cold retrieval without the library, and native plus warm retrieval. Record edition, successful and broken prior answers, time to first evidence, total time, tool payload and provider usage separately. Use another held-out sample for generalization.

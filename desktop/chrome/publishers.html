@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Paper Access</title>
+<style>
+  body { width: 288px; font: 14px/1.45 system-ui; padding: 12px; color-scheme: light dark }
+  h1 { font-size: 18px; margin: 0 }
+  label { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #8885 }
+  input { width: 16px; height: 16px }
+  small { display:block; margin-top: 12px }
+</style>
+<h1>Paper Access</h1>
+<p>Allow connected assistants to open requested articles automatically in this profile.</p>
+<div id="sites"></div>
+<small>Chrome grants site-wide access. The reader checks the article address before reading. Sign in separately. Excerpts can go to your AI provider. Uncheck a site to stop new requests.</small>
+<p role="status"></p>
+<script src="publishers.js" type="module"></script>

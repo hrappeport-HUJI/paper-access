@@ -12,10 +12,14 @@ from playwright.async_api import async_playwright
 
 DOI = "10.1073/pnas.1234"
 URL = "https://www.pnas.org/doi/" + DOI
+DOWNLOAD = (
+    "https://www.pnas.org/action/downloadSupplement?doi=10.1073%2Fpnas.1234&file=si.pdf"
+)
 HTML = f"""<meta name="citation_doi" content="{DOI}"><h1>Example article</h1>
 <div id="bodymatter"><div class="core-container">
 <p>{"A synthetic paper for an offline browser test. " * 60}</p>
-<figure id="fig02">Example caption only</figure></div></div>"""
+<figure id="fig02">Example caption only</figure></div></div>
+<a download href="/doi/suppl/{DOI}/suppl_file/si.pdf">Supplement</a>"""
 
 
 async def run(build):
@@ -70,10 +74,20 @@ async def run(build):
                 ],
             )
             try:
+                fixture = await ctx.new_page()
+                await fixture.set_content(
+                    '<div style="break-after: page">Cover</div><p>Second page evidence</p>'
+                )
+                pdf = await fixture.pdf()
+                await fixture.close()
+                downloads = []
 
                 async def route(r):
                     if r.request.url == URL:
                         await r.fulfill(content_type="text/html", body=HTML)
+                    elif r.request.url == DOWNLOAD:
+                        downloads.append(r.request.url)
+                        await r.fulfill(content_type="application/pdf", body=pdf)
                     else:
                         await r.abort()
 
@@ -96,10 +110,25 @@ async def run(build):
                 )
                 print("Local reader connected", flush=True)
                 assert (base / "chrome.sock").exists()
-                for identifier, expected in [
-                    (DOI, "chrome"),
-                    (DOI, "browser_cache"),
-                    ("10.1038/no-permission", "browser"),
+                # Force a 403 only in this disposable extension worker. The
+                # first-party request must still use the real injected function.
+                worker = next(
+                    w for w in ctx.service_workers if w.url == origin + "worker.js"
+                )
+                await worker.evaluate(
+                    """expected => {
+                    globalThis.fetch = async url => new Response(null, {
+                        status: url === expected ? 403 : 400
+                    });
+                }""",
+                    DOWNLOAD,
+                )
+                for identifier, part, expected in [
+                    (DOI, "Figure 2", "chrome"),
+                    (DOI, "Figure 2", "browser_cache"),
+                    (DOI, "supplement 1 page 2", "browser_cache"),
+                    (DOI, "supplement 1 page 2", "browser_cache"),
+                    ("10.1038/no-permission", "Figure 2", "browser"),
                 ]:
                     proc = await asyncio.create_subprocess_exec(
                         sys.executable,
@@ -111,7 +140,7 @@ async def run(build):
                         "--route",
                         "browser",
                         "--part",
-                        "Figure 2",
+                        part,
                         env=env,
                         stdout=asyncio.subprocess.PIPE,
                     )
@@ -120,7 +149,12 @@ async def run(build):
                     result = json.loads(raw)
                     print(result["via"], result["status"], result.get("issues"))
                     assert result["via"] == expected
-                    if identifier == DOI:
+                    if part.startswith("supplement"):
+                        assert result["status"] == "supplement_text"
+                        assert "Second page evidence" in result["text"]
+                        assert "Cover" not in result["text"]
+                        assert downloads == [DOWNLOAD]
+                    elif identifier == DOI:
                         assert "Example caption only" in result["text"]
                     else:
                         assert result["issues"]["browser"] == "disabled"

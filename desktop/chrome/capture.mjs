@@ -17,17 +17,29 @@ export async function capture(api, reader, job, pause = ms => new Promise(r => s
   const origin = new URL(url).origin;
   const allowed = () => api.permissions.contains({origins: [origin + "/*"]});
   if (!(await allowed())) return {state: "disabled"};
-  if (job.pdf) {
+  // The native host allows 24 s per response. Reserve time for serialization.
+  const deadline = performance.now() + 20000;
+  let download;
+  if (job.pdf !== undefined) {
     const prefix = origin + "/doi/suppl/" + job.doi + "/suppl_file/";
     if (origin === "https://www.nature.com" || typeof job.pdf !== "string" ||
         !job.pdf.startsWith(prefix) || !/^[\w.()+-]+\.pdf$/i.test(job.pdf.slice(prefix.length)) ||
         job.pdf.includes("..")) return {state: "invalid"};
-    return await pdf(job.pdf);
+    // Atypon's /suppl_file/ links redirect. Construct the known same-site
+    // endpoint ourselves, never follow a Location supplied by a page or server.
+    const file = job.pdf.slice(prefix.length);
+    download = origin + "/action/downloadSupplement?doi=" + encodeURIComponent(job.doi)
+      + "&file=" + encodeURIComponent(file);
+    const answer = await pdf(download, 14000);
+    if (!(await allowed())) return {state: "disabled"};
+    // Some subscriptions require first-party context. Only try that on a
+    // forbidden response, never after a redirect, login page or rate limit.
+    if (answer.state !== "first_party") return answer;
   }
   const {id} = await api.tabs.create({url, active: false});
   let owns = true;
   try {
-    for (let i = 0; i < 50; i++) {
+    while (performance.now() < deadline) {
       await pause(300);
       const tab = await api.tabs.get(id);
       if (tab.active) { owns = false; return {state: "handoff"}; }
@@ -35,8 +47,11 @@ export async function capture(api, reader, job, pause = ms => new Promise(r => s
       if (tab.status !== "complete") continue;
       // A redirect to a login or an ungranted site has no readable URL.
       if (tab.url !== url) return {state: "handoff"};
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) break;
       const [frame] = await api.scripting.executeScript({
-        target: {tabId: id}, func: reader, args: [url, 0, true]
+        target: {tabId: id}, func: download ? pdf : reader,
+        args: download ? [download, remaining, url, job.doi, job.pdf] : [url, 0, true]
       });
       const answer = frame?.result;
       if (answer && answer.state !== "waiting") {
@@ -53,11 +68,22 @@ export async function capture(api, reader, job, pause = ms => new Promise(r => s
   }
 }
 
-async function pdf(url) {
-  const r = await fetch(url, {credentials: "include", redirect: "error",
-    signal: AbortSignal.timeout(14000), cache: "no-store"});
-  if (!r.ok || !r.body || Number(r.headers.get("content-length")) > 16000000)
-    return {state: "handoff"};
+// Self-contained so Chrome can also run it in the article's isolated world.
+async function pdf(url, timeout, article, doi, link) {
+  if (article) {
+    const meta = document.querySelector('meta[name="citation_doi"],meta[name="publication_doi"]');
+    if (location.href !== article || new URL(url).origin !== location.origin ||
+        meta?.content?.toLowerCase() !== doi ||
+        !Array.from(document.querySelectorAll("a[href]")).some(a => a.href === link))
+      return {state: "handoff"};
+  }
+  const r = await fetch(url, {credentials: article ? "same-origin" : "include",
+    mode: article ? "same-origin" : "cors", redirect: "error",
+    signal: AbortSignal.timeout(timeout), cache: "no-store"});
+  if (!r.ok || !r.body || r.redirected || Number(r.headers.get("content-length")) > 16000000) {
+    await r.body?.cancel();
+    return {state: r.status === 403 && !article && !r.redirected ? "first_party" : "handoff"};
+  }
   const reader = r.body.getReader();
   const chunks = [];
   let size = 0;
@@ -70,7 +96,7 @@ async function pdf(url) {
       chunks.push(value);
     }
     const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-    if (!new TextDecoder().decode(bytes.slice(0, 1024)).includes("%PDF-"))
+    if (!new TextDecoder().decode(bytes.slice(0, 5)).startsWith("%PDF-"))
       return {state: "handoff"};
     let binary = "";
     for (let i = 0; i < size; i += 16384)

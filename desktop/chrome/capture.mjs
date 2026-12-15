@@ -46,7 +46,13 @@ export async function capture(api, reader, job, pause = ms => new Promise(r => s
       if (!(await allowed())) return {state: "disabled"};
       if (tab.status !== "complete") continue;
       // A redirect to a login or an ungranted site has no readable URL.
-      if (tab.url !== url) return {state: "handoff"};
+      if (tab.url !== url) {
+        if (tab.url?.startsWith(origin + "/") && /maintenance|bad gateway|service unavailable|error 5\d\d|unknown error/i.test(tab.title || ""))
+          return {state: "publisher_error"};
+        if (tab.url?.startsWith(origin + "/action/showLogin") || tab.url?.startsWith(origin + "/login"))
+          return {state: "access_required"};
+        return {state: "handoff"};
+      }
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0) break;
       const [frame] = await api.scripting.executeScript({
@@ -82,7 +88,12 @@ async function pdf(url, timeout, article, doi, link) {
     signal: AbortSignal.timeout(timeout), cache: "no-store"});
   if (!r.ok || !r.body || r.redirected || Number(r.headers.get("content-length")) > 16000000) {
     await r.body?.cancel();
-    return {state: r.status === 403 && !article && !r.redirected ? "first_party" : "handoff"};
+    if (r.redirected) return {state: "handoff"};
+    if (r.status === 429) return {state: "rate_limited"};
+    if (r.status >= 500) return {state: "publisher_error"};
+    if (r.status === 403 && !article) return {state: "first_party"};
+    if (r.status === 401 || r.status === 403) return {state: "access_required"};
+    return {state: "handoff"};
   }
   const reader = r.body.getReader();
   const chunks = [];

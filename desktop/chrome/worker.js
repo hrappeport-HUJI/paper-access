@@ -1,5 +1,13 @@
 import {capture} from "./capture.mjs";
 import reader from "./reader.js";
+import {institution} from "./institution.mjs";
+
+let session;
+async function handle(job) {
+  if (job.action === "check") return session.check();
+  if (job.action === "institution") return session.start(job.doi, job.silentOnly);
+  return capture(chrome, reader, job);
+}
 
 let port;
 let ready = false;
@@ -8,17 +16,25 @@ async function connect() {
   if (!grants.origins?.length) {
     port?.disconnect();
     port = undefined;
+    session = undefined;
+    await chrome.action.setBadgeText({text: ""});
     ready = false;
   } else if (!port) {
     const current = chrome.runtime.connectNative("org.paper_access.chrome");
     port = current;
+    session = institution(chrome);
     current.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
-      if (port === current) { port = undefined; ready = false; }
+      if (port === current) {
+        port = undefined;
+        session = undefined;
+        ready = false;
+        chrome.action.setBadgeText({text: ""});
+      }
     });
     current.onMessage.addListener(async job => {
       if (job.state === "ready") { ready = true; return; }
-      const response = await capture(chrome, reader, job).catch(() => ({state: "handoff"}));
+      const response = await handle(job).catch(() => ({state: "handoff"}));
       if (port === current) current.postMessage({...response, id: job.id});
     });
   }
@@ -33,7 +49,14 @@ chrome.runtime.onInstalled.addListener(({reason}) => {
 chrome.permissions.onAdded.addListener(connect);
 chrome.permissions.onRemoved.addListener(connect);
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (msg !== "status" || sender.id !== chrome.runtime.id) return;
+  if (sender.id !== chrome.runtime.id) return;
+  if (msg === "pending") { reply(Boolean(session?.tabId)); return; }
+  if (msg === "show" && session?.tabId) {
+    chrome.tabs.update(session.tabId, {active: true}).catch(() => {});
+    reply(true);
+    return;
+  }
+  if (msg !== "status") return;
   connect().then(() => setTimeout(() => reply(ready), 450));
   return true;
 });

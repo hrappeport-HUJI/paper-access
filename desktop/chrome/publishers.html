@@ -10,6 +10,8 @@
   h1 {font-size: 22px; line-height: 1.2; margin: 0}
   button {display: block; width: 100%; font: inherit; font-weight: 600; padding: 10px;
     border: 0; border-radius: 8px; background: var(--ink); color: Canvas; cursor: pointer}
+  select {min-width: 0; max-width: 100%; font: inherit}
+  a {color: var(--ink)}
   button[hidden] {display: none}
   label {display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #8885}
   input {width: 17px; height: 17px; accent-color: var(--ink)}
@@ -18,9 +20,17 @@
 </style>
 <h1>Paper Access</h1>
 <p>Let your assistants retrieve papers from Nature, Science and PNAS in this Chrome profile. Once enabled, articles open automatically.</p>
-<button id="all" hidden>Enable all three</button>
+<button id="all" hidden>Enable all supported publishers</button>
 <div id="sites"></div>
-<small>Chrome grants access across each selected site. Paper Access checks the article address before reading. Your AI provider can receive excerpts. You handle university sign-in.</small>
+<label>University
+<select id="institution">
+  <option value="">Publisher access only</option>
+  <option value="huji">Hebrew University (HUJI)</option>
+</select></label>
+<small>Choosing HUJI sends the requested article link to OpenAthens when access is missing. Sign in directly with your university if prompted. The reader never sees your password.</small>
+<p id="portal" hidden><a href="https://my.openathens.net/" target="_blank" rel="noopener noreferrer">Sign in now through MyAthens</a> or wait until you need a paper.</p>
+<button id="show" hidden>Open university sign-in tab</button>
+<small>Chrome grants access across each selected publisher site. Paper Access checks the article address before reading. Your AI provider can receive excerpts. You handle university sign-in.</small>
 <p role="status" aria-live="polite"></p>
 <script src="publishers.js" type="module"></script>
 </html>

@@ -68,7 +68,7 @@ def resolve(store, doi, row, route, *, touch=False):
                 return doc, "local", problems
         if route == "offline":
             return None, "offline", problems
-        routes = {"auto": [campus, open_text], "campus": [campus], "open": [open_text]}[
+        routes = {"auto": [open_text, campus], "campus": [campus], "open": [open_text]}[
             route
         ]
         for fetch in routes:
@@ -81,6 +81,8 @@ def resolve(store, doi, row, route, *, touch=False):
                 store.save(doc)
                 return doc, doc.source, problems
             problems[fetch.__name__] = error or "no_verified_body"
+            if error == "retracted":
+                break
         if (
             route == "auto"
             and "retracted" not in problems.values()
@@ -311,9 +313,12 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
                         )
                     )
                     and item.get("file", "").lower().endswith(".pdf")
-                    and companion.request(store, doi, index + 1) == "captured"
                 ):
-                    sections = read_supplement(store, doi, item, row, "offline")
+                    outcome = companion.request(store, doi, index + 1)
+                    if outcome == "captured":
+                        sections = read_supplement(store, doi, item, row, "offline")
+                    elif outcome != "disconnected":
+                        result.setdefault("issues", {})["browser"] = outcome
                 if sections and requested[2]:
                     sections = [
                         x for x in sections if x[0] == f"Supplement page {requested[2]}"
@@ -378,12 +383,32 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
             result["text"] = text[offset:lo]
             if lo < len(text):
                 result["next_offset"] = lo
+    browser_issue = result.get("issues", {}).get("browser")
+    guidance = {
+        "login_pending": "Use the single HUJI tab via Paper Access. Requests resume into cache. Recheck offline.",
+        "resuming": "Automatic retry in progress. Recheck offline.",
+        "publisher_error": "Publisher error. Try open sources or retry later.",
+        "rate_limited": "Publisher rate limit. Try open sources or wait.",
+        "subscription_denied": "Publisher indicates a subscription restriction. Try other sources.",
+        "access_unconfirmed": "University redirect completed but access is unconfirmed. Try another source.",
+        "challenge": "A publisher challenge needs human review. Do not retry automatically.",
+        "cancelled": "Sign-in stopped. Retry when ready.",
+        "queue_full": "Sign-in queue full. Continue after pending requests finish.",
+    }
+    if browser_issue in guidance:
+        result.pop("huji", None)
+        result.pop("browser_url", None)
+        result["next"] = guidance[browser_issue]
     result["ms"] = round((monotonic() - start) * 1000)
     while count(encode(result)) > budget:
         if result.get("sections"):
             result["sections"].pop()
         elif result.get("open_links"):
             result["open_links"].pop()
+        elif result.get("next"):
+            result.pop("next")
+        elif result.get("issues") and result.get("title"):
+            result.pop("title")
         else:
             raise ValueError("Increase budget to fit metadata")
     if result.get("text"):

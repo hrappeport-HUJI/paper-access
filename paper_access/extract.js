@@ -12,7 +12,20 @@
   if (url.toLowerCase() !== expected.toLowerCase()) return {state:"handoff"};
   const doi = q('meta[name="citation_doi"],meta[name="publication_doi"]')?.content;
   const title = text(q("h1"));
+  const status = globalThis.performance?.getEntriesByType?.("navigation")[0]?.responseStatus;
+  if (status >= 500 || (!doi && /maintenance|service unavailable|bad gateway|error 5\d\d|unknown error/i.test(title)))
+    return {state:"publisher_error"};
+  if (status === 429 || (!doi && /too many requests/i.test(title))) return {state:"rate_limited"};
+  if (!doi && /verify you are human|just a moment|security check/i.test(document.title || ""))
+    return {state:"challenge"};
   if (!doi || !title) return {state:"waiting"};
+  const identity = nature ? "10.1038/" + location.pathname.slice("/articles/".length)
+    : location.pathname.slice("/doi/".length);
+  if (doi.toLowerCase() !== identity.toLowerCase()) return {state:"invalid"};
+  const banner = document.body?.innerText || "";
+  const denied = /your institution (?:does not|doesn't) have access|not included in your (?:institution.s )?subscription/i.test(banner);
+  const gated = /preview of subscription content|access through your institution|log in (?:to|for) (?:view|access)|get full access|subscribe to (?:read|access)|purchase this article/i.test(banner);
+  const partial = () => ({state:denied ? "subscription_denied" : gated ? "access_required" : "no_body"});
   const sections = [], figures = [], supplements = [];
   const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
   const add = (name, lines) => {
@@ -30,7 +43,7 @@
     }
   } else {
     const container = q("#bodymatter > .core-container");
-    if (!container) return {state:"no_body"};
+    if (!container) return partial();
     let main = [];
     for (const child of container.children) {
       if (!visible(child) || child.matches(".figure-wrap,figure,script,style")) continue;
@@ -60,8 +73,8 @@
     if (nature && !file.pathname.includes("/esm/")) continue;
     supplements.push(file.origin + file.pathname);
   }
-  const banner = document.body?.innerText || "";
-  if (/preview of subscription content/i.test(banner)) return {state:"no_body"};
+  if (/preview of subscription content/i.test(banner) ||
+      sections.reduce((size, [, prose]) => size + prose.length, 0) < 1600) return partial();
   const huji = /full access to this article via (?:the )?Hebrew University/i.test(banner);
   const payload = JSON.stringify({url, doi, title, sections, figures, supplements, huji});
   if (payload.length > 700000) return {state:"oversize"};

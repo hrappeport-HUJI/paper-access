@@ -9,9 +9,9 @@ const sites = manifest.optional_host_permissions;
 
 async function popup(accepted) {
   const grants = new Set(), requests = [], removed = [], checks = [];
-  const button = {}, status = {};
+  const button = {}, status = {}, school = {}, show = {}, settings = {};
   const document = {
-    querySelector: s => s === "#all" ? button : s === "#sites" ? {append(){}} : status,
+    querySelector: s => s === "#institution" ? school : s === "#show" ? show : s === "#all" ? button : s === "#sites" ? {append(){}} : status,
     createElement(tag) {
       if (tag === "label") return {append(){}};
       const input = {};
@@ -20,6 +20,7 @@ async function popup(accepted) {
     }
   };
   const chrome = {
+    storage:{local:{get:async()=>settings,set:async value=>Object.assign(settings,value)}},
     runtime:{getManifest:()=>manifest,sendMessage:async()=>true},
     permissions:{
       contains: async ({origins})=>origins.every(x=>grants.has(x)),
@@ -37,7 +38,7 @@ async function popup(accepted) {
     }
   };
   await runInNewContext("(async()=>{"+source+"})()",{chrome,document,URL});
-  return {button,status,checks,requests,removed};
+  return {button,status,checks,requests,removed,school,settings};
 }
 
 test("one explicit request for the three optional hosts, then independent revocation",async()=>{
@@ -64,4 +65,16 @@ test("declining does not trigger additional prompts or fake a connection",async(
   assert.ok(checks.every(x=>!x.checked));
   assert.equal(button.hidden,false);
   assert.doesNotMatch(status.textContent,/connected/);
+});
+
+test("HUJI routing is an explicit local choice, independent of host grants",async()=>{
+  const {school,settings,requests}=await popup(true);
+  assert.equal(school.value,"");
+  school.value="huji";
+  await school.onchange();
+  assert.equal(settings.institution,"huji");
+  school.value="";
+  await school.onchange();
+  assert.equal(settings.institution,"");
+  assert.equal(requests.length,0);
 });

@@ -7,6 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import async_playwright
 
@@ -41,6 +42,15 @@ async def run(build):
         )
         assert copied != original
         file.write_text(copied)
+        session = ext / "institution.mjs"
+        session.write_text(
+            session.read_text().replace(
+                "api.tabs.create({url: redirector(doi), active: false});",
+                """api.tabs.create({url: "about:blank", active: false});
+    await pause(500);
+    await api.tabs.update(id, {url: redirector(doi)});""",
+            )
+        )
         manifest = ext / "manifest.json"
         data = json.loads(manifest.read_text())
         # Pre-grant PNAS only to the test copy, never a real profile.
@@ -82,8 +92,54 @@ async def run(build):
                 await fixture.close()
                 downloads = []
 
+                gated = [
+                    "10.1073/pnas." + x for x in ("silent", "first", "second", "outage")
+                ]
+                prefix = "https://www.pnas.org/doi/"
+                login = "https://login.example.test/"
+                authorized = set()
+                redirects = []
+
                 async def route(r):
-                    if r.request.url == URL:
+                    dest = r.request.url
+                    if dest.startswith(
+                        "https://go.openathens.net/redirector/huji.ac.il?"
+                    ):
+                        [target] = parse_qs(urlsplit(dest).query)["url"]
+                        assert target in [prefix + d for d in gated]
+                        redirects.append(target)
+                        if target == prefix + gated[0]:
+                            authorized.add(target)
+                        # A new navigation passes through interception again, even
+                        # on Chromium versions that skip routing a 302 destination.
+                        following = target if target in authorized else login
+                        await r.fulfill(
+                            content_type="text/html",
+                            body=f"<script>location.replace({json.dumps(following)})</script>",
+                        )
+                    elif dest == login:
+                        await r.fulfill(
+                            content_type="text/html", body="<h1>Synthetic login</h1>"
+                        )
+                    elif dest in [prefix + d for d in gated]:
+                        identifier = dest.removeprefix(prefix)
+                        if identifier == gated[-1]:
+                            await r.fulfill(
+                                status=520,
+                                content_type="text/html",
+                                body="<h1>Maintenance</h1>",
+                            )
+                        elif dest in authorized:
+                            await r.fulfill(
+                                content_type="text/html",
+                                body=HTML.replace(DOI, identifier),
+                            )
+                        else:
+                            await r.fulfill(
+                                content_type="text/html",
+                                body=f'<meta name="citation_doi" content="{identifier}"><h1>Demo</h1>Get full access',
+                            )
+                    elif r.request.url == URL:
                         await r.fulfill(content_type="text/html", body=HTML)
                     elif r.request.url == DOWNLOAD:
                         downloads.append(r.request.url)
@@ -102,9 +158,9 @@ async def run(build):
                         await asyncio.sleep(0.05)
 
                 page = await asyncio.wait_for(onboarding(), timeout=8)
-                await page.get_by_role("button", name="Enable all three").wait_for(
-                    timeout=5000
-                )
+                await page.get_by_role(
+                    "button", name="Enable all supported publishers"
+                ).wait_for(timeout=5000)
                 await page.get_by_text("Local reader connected", exact=True).wait_for(
                     timeout=8000
                 )
@@ -158,6 +214,50 @@ async def run(build):
                         assert "Example caption only" in result["text"]
                     else:
                         assert result["issues"]["browser"] == "disabled"
+                from paper_access.library import Store
+                from paper_access.service import get
+
+                store = Store(base)
+
+                async def read(identifier):
+                    return await asyncio.wait_for(
+                        asyncio.to_thread(
+                            get, store, identifier, "Figure 2", 320, 0, "browser"
+                        ),
+                        timeout=30,
+                    )
+
+                assert (await read(gated[0]))["issues"]["browser"] == "access_required"
+                assert not redirects
+                await page.locator("#institution").select_option("huji")
+                assert (await read(gated[0]))["via"] == "chrome"
+                assert redirects == [prefix + gated[0]]
+                print("Silent institutional return verified", flush=True)
+                for identifier in gated[1:3]:
+                    result = await read(identifier)
+                    assert result["issues"]["browser"] == "login_pending", result.get(
+                        "issues"
+                    )
+                    assert "huji" not in result
+                assert redirects == [prefix + d for d in gated[:2]]
+                assert login in [t.url for t in ctx.pages], [t.url for t in ctx.pages]
+                [tab] = [t for t in ctx.pages if t.url == login]
+                await tab.get_by_text("Synthetic login").wait_for(timeout=3000)
+                authorized.update(prefix + d for d in gated[1:3])
+                await tab.goto(prefix + gated[1])
+
+                async def resumed():
+                    while not all(store.cached(d, browser=True) for d in gated[1:3]):
+                        await asyncio.sleep(0.2)
+
+                await asyncio.wait_for(resumed(), timeout=15)
+                assert not tab.is_closed()
+                assert (await read(gated[-1]))["issues"]["browser"] == "publisher_error"
+                assert len(redirects) == 2
+                print(
+                    "One user handoff, two automatic retries, 520 without login",
+                    flush=True,
+                )
             finally:
                 await ctx.close()
 

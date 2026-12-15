@@ -14,7 +14,7 @@ async function refresh() {
   origins.forEach((origin, i) => { controls.get(origin).checked = enabled[i]; });
   enableAll.hidden = enabled.every(Boolean);
   if (!enabled.some(Boolean)) {
-    status.textContent = "Choose all three or select individual sites.";
+    status.textContent = "Enable all publishers or select individual sites.";
     return;
   }
   status.textContent = "Connecting to local reader…";
@@ -55,4 +55,16 @@ for (const origin of origins) {
 }
 chrome.permissions.onAdded.addListener(refresh);
 chrome.permissions.onRemoved.addListener(refresh);
+const institution = document.querySelector("#institution");
+const show = document.querySelector("#show");
+const portal = document.querySelector("#portal");
+institution.value = (await chrome.storage.local.get("institution")).institution === "huji" ? "huji" : "";
+institution.onchange = async () => {
+  await chrome.storage.local.set({institution: institution.value});
+  show.hidden = true;
+  portal.hidden = institution.value !== "huji";
+};
+show.hidden = !(await chrome.runtime.sendMessage("pending"));
+portal.hidden = !show.hidden || institution.value !== "huji";
+show.onclick = () => chrome.runtime.sendMessage("show");
 await refresh();

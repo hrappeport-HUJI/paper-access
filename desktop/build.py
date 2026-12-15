@@ -42,6 +42,7 @@ def build(dest, python, register=False):
         "publishers.html",
         "publishers.js",
         "capture.mjs",
+        "institution.mjs",
     ):
         shutil.copyfile(HERE / "chrome" / f, chrome / f)
     reader = (HERE.parent / "paper_access/extract.js").read_text()

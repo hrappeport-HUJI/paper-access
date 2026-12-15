@@ -29,7 +29,7 @@ function fake(opts={}) {
 }
 test("exact supported publishers only, no ambient host access",()=>{
   const manifest=JSON.parse(readFileSync(new URL("../desktop/chrome/manifest.json",import.meta.url)));
-  assert.deepEqual(manifest.permissions,["nativeMessaging","scripting"]);
+  assert.deepEqual(manifest.permissions,["nativeMessaging","scripting","storage"]);
   assert.equal(manifest.host_permissions,undefined);
   assert.equal(manifest.content_scripts,undefined);
   assert.deepEqual(manifest.optional_host_permissions,["https://www.nature.com/*","https://www.pnas.org/*","https://www.science.org/*"]);
@@ -97,7 +97,7 @@ test("do not follow a redirect, parse HTML as a PDF, or retry rate limits",async
     new Response("<html>%PDF-no</html>"), new Response(null,{status:429})
   ];
   const fetch=t.mock.method(globalThis,"fetch",async()=>responses.shift());
-  for(let i=0;i<3;i++) assert.equal((await capture(api,null,{doi,pdf},pause)).state,"handoff");
+  for(const expected of ["handoff","handoff","rate_limited"]) assert.equal((await capture(api,null,{doi,pdf},pause)).state,expected);
   assert.equal(fetch.mock.callCount(),3);
   assert.deepEqual(log,[]);
 });

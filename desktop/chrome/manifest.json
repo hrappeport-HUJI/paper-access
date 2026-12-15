@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Paper Access",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Read requested articles on the publishers you enable. Sign in yourself when needed.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4YabeoMcFwi9/7t68EWsQytob++VxIg80wXY0ffT1WRdrf1ICK8PLX7dkbevBGBGaNgjzf96H7Q3LK866mljVMFa9rjU1tUrue/IsLLroAH8HahkdXBgvWdzDaEMe0tlmL9JbtMIKuItv4X3RaP1PGnEkUKhAHEwgupRQs+vJi/Bvqc1296eFuVblS33QYw/YZxF2QhQdJDVBe5oiU934CGphmmdgCSEGGGyD0edvPdDeOTtqnatfxATb1nOzNO0c3vQ7Qdd4XXV2cd4HIJPVd1FwxtOZkGNwvfgle/yb0IN2A3LSmZCt9FYQvo4YTi5G8R6GFnf7Td7RfAYC98+GwIDAQAB",
-  "permissions": ["nativeMessaging", "scripting"],
+  "permissions": ["nativeMessaging", "scripting", "storage"],
   "optional_host_permissions": [
     "https://www.nature.com/*",
     "https://www.pnas.org/*",

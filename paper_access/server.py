@@ -28,7 +28,9 @@ def get_paper(
     Budget is 256–16000 o200k tokens. Continue using next_offset. Local PDFs return page hits.
     Auto checks local copies first. Campus requests Nature HTML directly, open uses OpenAlex and PMC.
     Browser reads cached publisher text or tries an enabled Chrome publisher. Auto can also
-    use Chrome on a miss. Offline and review never open tabs. Leave login to the user.
+    use Chrome on a miss. Offline and review never open tabs. For login_pending, tell the user
+    once to use the HUJI tab. Queued papers retry automatically. Recheck offline after sign-in.
+    Never request credentials or open more login tabs. Use open alternatives on publisher errors.
     """
     return encode(get(store, doi, part, budget, offset, route))
 

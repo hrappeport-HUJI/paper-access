@@ -259,7 +259,7 @@ def test_one_login_replays_requests_and_checks_each_publisher(tmp_path, monkeypa
     dois = [DOI, "10.1126/science.test"]
     for d in [*dois, DOI]:
         assert recovery.handle(companion.job_for(store, d, None)) == "login_pending"
-    assert [a for a, _ in calls] == ["capture", "institution", "capture"]
+    assert [a for a, _ in calls] == ["capture", "institution"]
     recovery.advance()
     assert len(recovery.waiting) == 2
     signed_in = True

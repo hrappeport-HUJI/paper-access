@@ -30,27 +30,6 @@ async def run(build):
         base = Path(tmp)
         ext = base / "extension"
         shutil.copytree(build / "chrome", ext)
-        # Playwright interception can miss a new tab's very first navigation.
-        # Disable DNS in the test profile and attach before navigating.
-        file = ext / "capture.mjs"
-        original = file.read_text()
-        copied = original.replace(
-            "api.tabs.create({url, active: false});",
-            """api.tabs.create({url: "about:blank", active: false});
-  await pause(500);
-  await api.tabs.update(id, {url});""",
-        )
-        assert copied != original
-        file.write_text(copied)
-        session = ext / "institution.mjs"
-        session.write_text(
-            session.read_text().replace(
-                "api.tabs.create({url: redirector(doi), active: false});",
-                """api.tabs.create({url: "about:blank", active: false});
-    await pause(500);
-    await api.tabs.update(id, {url: redirector(doi)});""",
-            )
-        )
         manifest = ext / "manifest.json"
         data = json.loads(manifest.read_text())
         # Grant all except Nature to the test copy, never a real profile.
@@ -211,6 +190,8 @@ async def run(build):
                 )
                 await worker.evaluate(
                     """expected => {
+                    globalThis.created = [];
+                    chrome.tabs.onCreated.addListener(tab=>created.push(tab.id));
                     globalThis.fetch = async url => new Response(null, {
                         status: url === expected ? 403 : 400
                     });
@@ -277,6 +258,16 @@ async def run(build):
                     "Six new article destinations verified on synthetic pages",
                     flush=True,
                 )
+                tabs = await worker.evaluate("""async()=>{
+                    const win=await chrome.windows.getAll({populate:true});
+                    return [created,win.filter(w=>w.type==="popup").map(
+                      w=>[w.state,w.focused,w.tabs.map(t=>t.id)])];
+                }""")
+                ids, windows = tabs
+                assert len(ids) == 1 and windows == [["minimized", False, ids]], tabs
+                print(
+                    "One minimized reader tab for seven articles and a PDF", flush=True
+                )
                 assert (await read(review))["issues"][
                     "browser"
                 ] == "verification_pending"
@@ -297,7 +288,8 @@ async def run(build):
                 await page.locator("#institution").select_option("huji")
                 assert (await read(gated[0]))["via"] == "chrome"
                 assert redirects == [prefix + gated[0]]
-                print("Silent institutional return verified", flush=True)
+                assert await worker.evaluate("created.length") == 2
+                print("Silent institutional return reused the reader", flush=True)
                 for identifier in gated[1:3]:
                     result = await read(identifier)
                     assert result["issues"]["browser"] == "login_pending", result.get(

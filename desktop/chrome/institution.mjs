@@ -16,23 +16,18 @@ export function institution(api, pause = ms => new Promise(r => setTimeout(r, ms
     const previous = pending;
     pending = undefined;
     await api.action.setBadgeText({text: ""});
-    // A visible login tab belongs to the user. Never close it, or inject a
-    // script there. Even silent success is read in a fresh direct article tab.
-    if (previous && !previous.seen) {
-      const tab = await api.tabs.get(previous.id).catch(() => null);
-      if (tab && !tab.active && tab.url?.split(/[?#]/)[0] === previous.article)
-        await api.tabs.remove(previous.id).catch(() => {});
-    }
+    // A window shown to the user is theirs. Never inject into a login page.
+    if (previous) await api.reader.park(previous.id).catch(() => {});
     return {state};
   }
 
   async function check() {
     if (!pending) return {state: "cancelled"};
-    const {id, origin, article, expires} = pending;
+    const {id, origin, expires} = pending;
     if (Date.now() >= expires || !(await enabled(origin,pending.review))) return finish("cancelled");
-    const tab = await api.tabs.get(id).catch(() => null);
+    const tab = await api.reader.get(id).catch(() => null);
     if (!tab) return finish("cancelled");
-    if (tab.active) pending.seen = pending.opened = true;
+    if (tab.taken) pending.opened = true;
     if (pending.review) return pending.confirmed ? finish("returned") : {state:"waiting"};
     if (tab.status !== "complete") return {state: "waiting"};
     // Chrome hides URLs on ungranted hosts. Only compare the return address.
@@ -47,12 +42,11 @@ export function institution(api, pause = ms => new Promise(r => setTimeout(r, ms
   }
 
   async function start(doi, silentOnly = false) {
-    const article = address(doi);
     const origin = site(doi);
     if (!(await enabled(origin))) return {state: "institution_disabled"};
     if (pending) return {state: "login_pending"};
-    const {id} = await api.tabs.create({url: redirector(doi), active: false});
-    pending = {id, doi, origin, article, expires: Date.now() + 600000, seen: false};
+    const {id} = await api.reader.open(redirector(doi));
+    pending = {id, doi, origin, expires: Date.now() + 600000};
     // Allow time for intermediate SAML forms and silent redirects. Never
     // inspect or auto-submit a login page, even if a redirect is slow.
     for (let i = 0; i < 32; i++) {
@@ -60,18 +54,13 @@ export function institution(api, pause = ms => new Promise(r => setTimeout(r, ms
       const result = await check();
       if (result.state !== "waiting") return result;
     }
-    if (silentOnly) {
-      const tab = await api.tabs.get(id).catch(() => null);
-      if (tab && !tab.active && !pending.seen) await api.tabs.remove(id).catch(() => {});
-      return finish("handoff");
-    }
-    pending.seen = true;
+    if (silentOnly) return finish("handoff");
     await api.action.setBadgeText({text: "HUJI"});
     return {state: "login_pending"};
   }
   async function review(doi,id) {
     if (pending || !(await enabled(site(doi),true))) return false;
-    pending={id,doi,review:true,origin:site(doi),expires:Date.now()+600000,seen:true};
+    pending={id,doi,review:true,origin:site(doi),expires:Date.now()+600000};
     await api.action.setBadgeText({text:"!"});
     return true;
   }

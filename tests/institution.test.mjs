@@ -10,10 +10,10 @@ function fixture(tab={}) {
   const api={
     permissions:{contains:async ({origins})=>settings.grant && origins[0]==="https://www.science.org/*"},
     storage:{local:{get:async()=>settings}},
-    tabs:{
-      create:async req=>{opened.push(req);return {id:44};},
+    reader:{
+      open:async req=>{opened.push(req);return {id:44};},
       get:async id=>{assert.equal(id,44);if(tab.gone)throw Error("closed");return {status:"complete",...tab};},
-      remove:async id=>closed.push(id)
+      park:async id=>{if(!tab.taken)closed.push(id)}
     },
     action:{setBadgeText:async ({text})=>badge.push(text)}
   };
@@ -35,10 +35,10 @@ test("institution and publisher both require consent",async()=>{
   assert.equal((await session.start(doi)).state,"institution_disabled");
   assert.equal(opened.length,0);
 });
-test("a silent return closes only our own tab and exports no redirect parameters",async()=>{
+test("a silent return parks only our own tab and exports no redirect parameters",async()=>{
   const {session,opened,closed}=fixture({url:article+"?token=private"});
   assert.deepEqual(await session.start(doi),{state:"returned"});
-  assert.deepEqual(opened,[{url:redirector(doi),active:false}]);
+  assert.deepEqual(opened,[redirector(doi)]);
   assert.deepEqual(closed,[44]);
 });
 test("one pending tab, no login-page scripting and no close after handoff",async()=>{
@@ -47,6 +47,7 @@ test("one pending tab, no login-page scripting and no close after handoff",async
   assert.equal((await session.start(doi)).state,"login_pending");
   assert.equal(opened.length,1);
   assert.equal(badge.at(-1),"HUJI");
+  tab.taken=true;
   tab.url=article+"-other";
   assert.equal((await session.check()).state,"waiting");
   tab.url=article;
@@ -89,7 +90,7 @@ test("verification needs the user and no institutional login",async()=>{
   assert.equal(badge.at(-1),"!");
   assert.equal(session.resume(),false);
   assert.equal((await session.check()).state,"waiting");
-  tab.active=true;
+  tab.taken=true;
   assert.equal((await session.check()).state,"waiting");
   assert.equal(session.resume(),true);
   assert.equal((await session.check()).state,"returned");

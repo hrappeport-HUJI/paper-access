@@ -1,7 +1,12 @@
 import {capture} from "./capture.mjs";
 import reader from "./reader.js";
 import {institution} from "./institution.mjs";
+import {readerWindow} from "./window.mjs";
 
+const api = {
+  reader:readerWindow(chrome), permissions:chrome.permissions, scripting:chrome.scripting,
+  storage:chrome.storage, action:chrome.action
+};
 let session;
 async function handle(job) {
   if (job.action === "sites") {
@@ -12,7 +17,7 @@ async function handle(job) {
   if (job.action === "check") return session.check();
   if (job.action === "institution") return session.start(job.doi, job.silentOnly);
   const current=session;
-  return capture(chrome, reader, {...job, onChallenge:job.replay ? undefined : id=>current.review(job.doi,id)});
+  return capture(api, reader, {...job, onChallenge:job.replay ? undefined : id=>current.review(job.doi,id)});
 }
 
 let port;
@@ -28,7 +33,7 @@ async function connect() {
   } else if (!port) {
     const current = chrome.runtime.connectNative("org.paper_access.chrome");
     port = current;
-    session = institution(chrome);
+    session = institution(api);
     current.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
       if (port === current) {
@@ -61,9 +66,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg === "pending") { reply(Boolean(session?.tabId)); return; }
   if (msg === "show" && session?.tabId) {
     const current=session;
-    chrome.tabs.update(current.tabId, {active: true}).then(()=>current.opened()).catch(() => {});
-    reply(true);
-    return;
+    api.reader.show(current.tabId).then(()=>{current.opened();reply(true);}).catch(()=>reply(false));
+    return true;
   }
   if (msg !== "status") return;
   connect().then(() => setTimeout(() => reply(ready), 450));

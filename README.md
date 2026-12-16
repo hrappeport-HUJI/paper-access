@@ -35,7 +35,7 @@ Indexing is optional. It reads a Markdown table with Folder, Title, Authors, Jou
 
 ### Routes and limitations
 
-Auto prefers a validated browser capture, then earlier extractions and local PDFs before trying an open repository, a supported direct publisher request and then Chrome. Page requests can still use a local PDF. Offline prevents article network calls. Campus forces an on-demand Nature or Springer article request through the machine's network. Open forces repository lookup. Forced successful reads update the ordinary cache. A browser capture is stored separately. With HUJI enabled, Chrome can try OpenAthens automatically after a publisher access prompt. See [off-campus setup](desktop/README.md#off-campus) for the shared sign-in tab and automatic retries. The server neither signs in nor takes browser cookies. Institution credentials stay with the user. A handoff link is not evidence of access.
+Auto prefers a validated browser capture, then earlier extractions and local PDFs before trying an open repository, a supported direct publisher request and then Chrome. Page requests can still use a local PDF. Offline prevents article network calls. Campus forces an on-demand Nature or Springer article request through the machine's network. Open forces repository lookup. Forced successful reads update the ordinary cache. A browser capture is stored separately. With HUJI enabled, Chrome can try OpenAthens automatically after a publisher access prompt. See [off-campus setup](desktop/README.md#off-campus) for the shared sign-in window and automatic retries. The server neither signs in nor takes browser cookies. Institution credentials stay with the user. A handoff link is not evidence of access.
 
 Open retrieval uses OpenAlex metadata, [NIH NLM NCBI PubMed Central Article Datasets on AWS](https://registry.opendata.aws/ncbi-pmc/) and Europe PMC. Repository copies can differ from final published articles. When the public XML collection has no copy, the reader can check the DOI on PMC HTML and look for its associated files. Figure extraction includes separately stored figures and appendices. It uses no LLM.
 
@@ -62,7 +62,7 @@ Cache commands preview by default. Add --apply to perform the indicated removal.
 
 ## Browser integration
 
-The optional [Chrome companion](desktop/README.md) can satisfy browser requests and automatic misses outside T3. It runs in one chosen profile with explicit publisher permissions. Offline reads and review batches never open tabs. The existing T3 helper remains available separately.
+The optional [Chrome companion](desktop/README.md) can satisfy browser requests and automatic misses outside T3. It reuses one minimized reader window in the chosen profile with explicit publisher permissions. Offline reads and review batches never open tabs. The existing T3 helper remains available separately.
 
 The T3 code-mode helper in [the skill](skills/paper-access/SKILL.md) reads visible publisher pages on www.pnas.org, www.science.org and www.nature.com. The publisher must expose the matching DOI, title and a substantial article body. The helper collects captions, section text and supplement links. It uses a fresh tab in the T3 browser profile. This profile can differ from everyday Chrome. No Chrome extension or password export is required.
 

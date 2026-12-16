@@ -169,13 +169,10 @@ class Recovery:
         key = (job["doi"], job.get("pdf"))
         if key in self.waiting:
             return self.pending_reason
-        if (
-            self.waiting
-            and self.pending_reason == "verification_pending"
-            and any(
-                d.split("/")[0] == job["doi"].split("/")[0] for d, _ in self.waiting
-            )
-        ):
+        # The single reader may contain a sign-in or human verification page.
+        # Leave it untouched until the handoff completes. Offline and HTTP
+        # callers continue to work independently of this queue.
+        if self.waiting:
             if len(self.waiting) >= 200:
                 return "queue_full"
             self.waiting[key] = job
@@ -194,12 +191,6 @@ class Recovery:
             return result
         if result not in ("access_required", "no_body"):
             return result
-        if self.waiting:
-            if len(self.waiting) >= 200:
-                return "queue_full"
-            self.waiting[key] = job
-            return self.pending_reason
-
         state = self.control(
             "institution",
             doi=job["doi"],

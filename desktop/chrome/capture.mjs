@@ -68,13 +68,13 @@ export async function capture(api, reader, job, pause = ms => new Promise(r => s
     // forbidden response, never after a redirect, login page or rate limit.
     if (answer.state !== "first_party") return answer;
   }
-  const {id} = await api.tabs.create({url, active: false});
+  const {id} = await api.reader.open(url);
   let owns = true, cleaned = false;
   try {
     while (performance.now() < deadline) {
       await pause(300);
-      const tab = await api.tabs.get(id);
-      if (tab.active) { owns = false; return {state: "handoff"}; }
+      const tab = await api.reader.get(id);
+      if (tab.taken) { owns = false; return {state: "handoff"}; }
       if (!(await allowed())) return {state: "disabled"};
       if (tab.status !== "complete") continue;
       // A redirect to a login or an ungranted site has no readable URL.
@@ -85,7 +85,7 @@ export async function capture(api, reader, job, pause = ms => new Promise(r => s
         if (!cleaned && /^(10\.1016|10\.1109|10\.1007|10\.1093)\//.test(job.doi)
             && articlePath(job.doi,path)) {
           cleaned=true;
-          await api.tabs.update(id,{url:path});
+          await api.reader.navigate(id,path);
           continue;
         }
         if (tab.url?.startsWith(origin + "/") && /maintenance|bad gateway|service unavailable|error 5\d\d|unknown error/i.test(tab.title || ""))
@@ -121,11 +121,7 @@ export async function capture(api, reader, job, pause = ms => new Promise(r => s
     }
     return {state: "timeout"};
   } finally {
-    if (owns) {
-      const tab = await api.tabs.get(id).catch(() => null);
-      if (tab && !tab.active && (!tab.url || articlePath(job.doi,tab.url)))
-        await api.tabs.remove(id).catch(() => {});
-    }
+    if (owns) await api.reader.park(id).catch(() => {});
   }
 }
 

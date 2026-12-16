@@ -13,10 +13,10 @@ function fake(opts={}) {
       assert.deepEqual(origins,["https://www.pnas.org/*"]);
       return opts.grant??true;
     }},
-    tabs:{
-      create:async req=>{assert.deepEqual(req,{url,active:false});log.push("open");return {id:1};},
+    reader:{
+      open:async req=>{assert.equal(req,url);log.push("open");return {id:1};},
       get:async id=>{assert.equal(id,1);return {url,status:"complete",...opts.tab};},
-      remove:async id=>{assert.equal(id,1);log.push("close");}
+      park:async id=>{assert.equal(id,1);log.push("close");}
     },
     scripting:{executeScript:async req=>{
       assert.deepEqual(req.target,{tabId:1});
@@ -47,11 +47,11 @@ test("read only our background article tab",async()=>{
   assert.deepEqual(log,["open","read","close"]);
 });
 test("never read a redirected page or close a tab the user took over",async()=>{
-  for(const tab of [{url:"https://login.example.org"},{url:url+"?token=x"},{active:true},{url:undefined}]){
+  for(const tab of [{url:"https://login.example.org"},{url:url+"?token=x"},{taken:true},{url:undefined}]){
     const {api,log}=fake({tab});
     await capture(api,null,{doi},pause);
     assert.ok(!log.includes("read"));
-    if(tab.active)assert.ok(!log.includes("close"));
+    if(tab.taken)assert.ok(!log.includes("close"));
   }
 });
 test("reject mismatched, redirected and oversized PDF requests",async t=>{
@@ -167,8 +167,8 @@ test("expanded routes require an approved article path and matching DOI",async()
     for(const bad of [u+"?key=x",u+"#x",u.replace(h,h+".invalid"),site(d)+"/login"]) assert.ok(!articlePath(d,bad));
     const {api}=fake();
     api.permissions.contains=async ({origins})=>origins[0]===site(d)+"/*";
-    api.tabs.create=async()=>({id:1});
-    api.tabs.get=async()=>({url:u,status:"complete"});
+    api.reader.open=async()=>({id:1});
+    api.reader.get=async()=>({url:u,status:"complete"});
     api.scripting.executeScript=async ({args})=>{
       assert.deepEqual(args,[u,0,true,d]);
       return [{result:{state:"ready"}}];
@@ -192,9 +192,9 @@ test("Oxford journal slash is specific, and query strings never reach the reader
   const d="10.1016/x", canonical="https://www.sciencedirect.com/science/article/pii/S123456789";
   let current=canonical+"?via=identifier";
   api.permissions.contains=async()=>true;
-  api.tabs.create=async()=>({id:1});
-  api.tabs.get=async()=>({url:current,status:"complete"});
-  api.tabs.update=async (id,{url})=>{assert.equal(url,canonical);current=url};
+  api.reader.open=async()=>({id:1});
+  api.reader.get=async()=>({url:current,status:"complete"});
+  api.reader.navigate=async (id,url)=>{assert.equal(url,canonical);current=url};
   api.scripting.executeScript=async({args})=>{
     assert.deepEqual(args,[canonical,0,true,d]);return [{result:{state:"ready"}}];
   };

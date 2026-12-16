@@ -1,21 +1,28 @@
 """Shared CLI and MCP logic. Review mode does not contact publishers."""
 
 import hashlib
+import io
 import json
 import re
+import sqlite3
 import subprocess
+import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from time import monotonic
 
 import tiktoken
 
-from .documents import clean, normalize
-from .library import safe_write
+from . import companion, history
+from .documents import clean, folded, normalize
+from .library import caption_candidates, safe_write
 from .routes import (
     alternatives,
     attempt,
+    browser_supported,
     campus,
     download,
     huji_link,
@@ -37,28 +44,40 @@ def count(text):
     return len(tokenizer().encode_ordinary(text))
 
 
-def resolve(store, doi, row, route):
+def browser_read(store, doi, problems):
+    if browser_supported(doi):
+        outcome = companion.request(store, doi)
+        if outcome == "captured":
+            return store.cached(doi, browser=True)
+        if outcome != "disconnected":
+            problems["browser"] = outcome
+    return None
+
+
+def resolve(store, doi, row, route, *, touch=False):
     problems = {}
     with store.lock(doi):
         if route in ("auto", "offline", "browser"):
-            if doc := store.cached(doi, browser=True):
+            if doc := store.cached(doi, browser=True, touch=touch):
                 return doc, "browser_cache", problems
             if route == "browser":
+                if doc := browser_read(store, doi, problems):
+                    return doc, "chrome", problems
                 return None, "browser", problems
         if route in ("auto", "offline"):
-            if doc := store.cached(doi):
+            if doc := store.cached(doi, touch=touch):
                 return doc, "cache", problems
             if doc := store.local(doi, row):
                 store.save(doc)
                 return doc, "local", problems
         if route == "offline":
             return None, "offline", problems
-        routes = {"auto": [campus, open_text], "campus": [campus], "open": [open_text]}[
+        routes = {"auto": [open_text, campus], "campus": [campus], "open": [open_text]}[
             route
         ]
         for fetch in routes:
             if fetch == campus and not publisher(doi).startswith(
-                "https://www.nature.com/"
+                ("https://www.nature.com/", "https://link.springer.com/")
             ):
                 continue
             doc, error = attempt(fetch, doi)
@@ -66,6 +85,14 @@ def resolve(store, doi, row, route):
                 store.save(doc)
                 return doc, doc.source, problems
             problems[fetch.__name__] = error or "no_verified_body"
+            if error == "retracted":
+                break
+        if (
+            route == "auto"
+            and "retracted" not in problems.values()
+            and (doc := browser_read(store, doi, problems))
+        ):
+            return doc, "chrome", problems
         return None, route, problems
 
 
@@ -101,6 +128,26 @@ def evidence(doc, part):
         ]
         if matches:
             return matches
+        if doc.source == "local":
+            # Keep the page anchor and show candidate caption starts before prose
+            # mentions. A page can have multiple mentions or multiple columns.
+            label = re.compile(
+                rf"(?<![\w])(?:fig\.\s*{match[1]}\s*[.|:]|figure\s*{match[1]}(?:\s*[.|:]|\s+(?=[A-Z])))",
+                re.IGNORECASE,
+            )
+            hits = []
+            for page, text in doc.sections:
+                for m in label.finditer(text):
+                    if (
+                        text[max(0, m.start() - 14) : m.start()]
+                        .lower()
+                        .rstrip()
+                        .endswith("extended data")
+                    ):
+                        continue
+                    hits.append((page, text[m.start() : m.start() + 900]))
+            if hits:
+                return hits
     exact = [pair for pair in doc.sections if key in pair[0].casefold()]
     if exact:
         return exact
@@ -113,7 +160,7 @@ def evidence(doc, part):
 def read_supplement(store, doi, item, row, route, *, browser_pdf=None):
     """Only fetch files from publisher/PMC manifests. Return page text, never execute media."""
     name = item.get("file") or item.get("url", "").split("/")[-1]
-    if not name.lower().endswith(".pdf"):
+    if not name.lower().endswith((".pdf", ".zip")):
         return None
     url = item.get("url", "")
     if item.get("local"):
@@ -125,7 +172,12 @@ def read_supplement(store, doi, item, row, route, *, browser_pdf=None):
             return None
         key = source + str(path.stat().st_mtime_ns)
     elif url.startswith(
-        ("https://www.science.org/doi/suppl/", "https://www.pnas.org/doi/suppl/")
+        (
+            "https://www.science.org/doi/suppl/",
+            "https://www.pnas.org/doi/suppl/",
+            "https://journals.asm.org/doi/suppl/",
+            "https://onlinelibrary.wiley.com/doi/suppl/",
+        )
     ):
         key = url
         # These links belong to the signed-in browser. Do not re-fetch them.
@@ -133,6 +185,7 @@ def read_supplement(store, doi, item, row, route, *, browser_pdf=None):
     elif url.startswith(
         (
             "https://pmc-oa-opendata.s3.amazonaws.com/PMC",
+            "https://pmc.ncbi.nlm.nih.gov/articles/instance/",
             "https://static-content.springer.com/esm/",
             "https://media.springernature.com/",
         )
@@ -143,8 +196,10 @@ def read_supplement(store, doi, item, row, route, *, browser_pdf=None):
     cached = store.root / (
         "supp-" + hashlib.sha256((doi + key).encode()).hexdigest() + ".json"
     )
-    if cached.exists():
-        return json.loads(cached.read_text())
+    with suppress(FileNotFoundError, ValueError):
+        pages = json.loads(cached.read_text())
+        history.touch(cached)
+        return pages
     if browser_pdf is not None:
         raw = browser_pdf
     elif item.get("local"):
@@ -155,7 +210,37 @@ def read_supplement(store, doi, item, row, route, *, browser_pdf=None):
         raw, error = attempt(lambda u: download(u, limit=16_000_000), url)
         if error:
             return None
-    if b"%PDF-" not in raw[:1024]:
+    if name.lower().endswith(".zip"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+                pdfs = [
+                    f
+                    for f in bundle.infolist()
+                    if f.filename.lower().endswith(".pdf")
+                    and not f.filename.startswith("__MACOSX/")
+                ]
+                if (
+                    len(pdfs) != 1
+                    or pdfs[0].file_size > 16_000_000
+                    or pdfs[0].compress_type
+                    not in {zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED}
+                    or pdfs[0].flag_bits & 1
+                ):
+                    return None
+                with bundle.open(pdfs[0]) as f:
+                    raw = f.read(16_000_001)
+                if len(raw) > 16_000_000:
+                    return None
+        except (
+            zipfile.BadZipFile,
+            ValueError,
+            RuntimeError,
+            EOFError,
+            OSError,
+            zlib.error,
+        ):
+            return None
+    if not raw.startswith(b"%PDF-"):
         return None
     try:
         text = subprocess.run(
@@ -178,20 +263,88 @@ def read_supplement(store, doi, item, row, route, *, browser_pdf=None):
     return pages
 
 
-def get(store, identifier, part="overview", budget=1200, offset=0, route="auto"):
+def compare_caption(doc, part, candidate):
+    """Only compare with numbered captions from an identified published edition."""
+
+    def prefix(text):
+        return folded(
+            re.sub(
+                r"^\s*fig(?:ure|\.)?\s*\d+\b\s*[.:|-]?\s*",
+                "",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )[:48]
+
+    key = prefix(candidate)
+    if len(key) < 28 or not doc or doc.version != "published":
+        return "unverified"
+    expected = int(re.search(r"\d+", part)[0])
+    numbers = set()
+    labels = set()
+    for label, caption in doc.sections:
+        m = re.fullmatch(r"fig(?:ure|\.)?\s*(\d+)[.:]?", label.strip(), re.IGNORECASE)
+        if not m:
+            continue
+        labels.add(int(m[1]))
+        if prefix(caption).startswith(key):
+            numbers.add(int(m[1]))
+    if len(numbers) == 1:
+        n = numbers.pop()
+        return (
+            "same caption prefix"
+            if n == expected
+            else f"prefix matches published Figure {n}"
+        )
+    return "different prefix" if expected in labels and not numbers else "unverified"
+
+
+def get(
+    store,
+    identifier,
+    part="overview",
+    budget=1200,
+    offset=0,
+    route="auto",
+    check_caption="",
+):
     start = monotonic()
     doi = normalize(identifier)
     if not 256 <= budget <= 16000 or offset < 0 or not 1 <= len(part) <= 80:
         raise ValueError("Invalid budget, offset or part")
+    if check_caption and (
+        len(check_caption) > 500
+        or not re.fullmatch(r"fig(?:ure|\.)?\s*\d+", part, re.IGNORECASE)
+    ):
+        raise ValueError(
+            "Compare a caption of up to 500 characters with a numbered figure"
+        )
     row = store.library().get(doi, {})
     if (
-        part.startswith("supplement")
+        part.lower().startswith("supplement")
         and row.get("supplements")
         and route == "auto"
         and not store.cached(doi, browser=True)
     ):
         route = "offline"
-    doc, via, issues = resolve(store, doi, row, route)
+    history.maintain(store.root)
+    if part == "sources":
+        if route not in {"open", "auto"}:
+            raise ValueError("Use auto or open for source discovery")
+        links, error = attempt(lambda key: alternatives(key, extended=True), doi)
+        result = {"doi": doi, "status": "leads_only", "items": []}
+        if error:
+            result["issue"] = error
+        for i, item in enumerate((links or [])[offset:], offset):
+            if count(encode(result)) + count(encode(item)) + 35 > budget:
+                result["next_offset"] = i
+                break
+            result["items"].append(item)
+        if result.get("next_offset") == offset:
+            raise ValueError("Increase budget to fit a source")
+        result["ms"] = round((monotonic() - start) * 1000)
+        return result
+    doc, via, issues = resolve(store, doi, row, route, touch=True)
     if (
         doc
         and via == "browser_cache"
@@ -210,6 +363,8 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
         "via": via,
         "supplements_found": len(extras),
     }
+    if check_caption:
+        result["caption_comparison"] = compare_caption(doc, part, check_caption)
     if doc:
         result.update(
             title=doc.title[:240],
@@ -217,13 +372,19 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
             version=doc.version,
             identity=doc.identity,
         )
+        if doc.version != "published" and re.fullmatch(
+            r"fig(?:ure|\.)?\s*\d+", part, re.IGNORECASE
+        ):
+            result["edition_check"] = (
+                "Verify figure numbering against published version before citing."
+            )
         if doc.access:
             result["access"] = doc.access
         if doc.text_sha256:
             result["revision"] = doc.text_sha256[:12]
     else:
         result.update(huji=huji_link(doi), issues=issues)
-        if route != "offline" and not publisher(doi).startswith("https://doi.org/"):
+        if route != "offline" and browser_supported(doi):
             result["browser_url"] = publisher(doi)
             if route == "browser":
                 result["status"] = "browser_required"
@@ -231,8 +392,12 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
             links, _ = attempt(alternatives, doi)
             if links:
                 result["open_links"] = links
-    requested = re.fullmatch(r"supplement ([1-9][0-9]{0,3})", part, re.IGNORECASE)
+    requested = re.fullmatch(
+        r"supplement ([1-9][0-9]{0,3})(?: page ([1-9][0-9]{0,4}))?", part, re.IGNORECASE
+    )
     if part == "supplements":
+        if extras:
+            result.pop("open_links", None)
         result["items"] = []
         for i, item in enumerate(extras[offset:], offset):
             if count(encode(result)) + count(encode(item)) + 40 > budget:
@@ -254,6 +419,38 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
                     item.get("file") or item.get("url", "").split("/")[-1]
                 )[:130]
                 sections = read_supplement(store, doi, item, row, route)
+                if (
+                    not sections
+                    and route in {"browser", "auto"}
+                    and doc
+                    and item.get("url", "").startswith(
+                        (
+                            "https://www.science.org/doi/suppl/",
+                            "https://www.pnas.org/doi/suppl/",
+                            "https://journals.asm.org/doi/suppl/",
+                            "https://onlinelibrary.wiley.com/doi/suppl/",
+                        )
+                    )
+                    and item.get("file", "").lower().endswith(".pdf")
+                ):
+                    outcome = companion.request(store, doi, index + 1)
+                    if outcome == "captured":
+                        sections = read_supplement(store, doi, item, row, "offline")
+                    elif outcome != "disconnected":
+                        result.setdefault("issues", {})["browser"] = outcome
+                if not sections and item.get("url", "").startswith(
+                    "https://pmc.ncbi.nlm.nih.gov/articles/instance/"
+                ):
+                    result["download"] = item["url"]
+                    result["next"] = (
+                        "Open the PMC file in your browser if verification is required."
+                    )
+                if sections and requested[2]:
+                    sections = [
+                        x for x in sections if x[0] == f"Supplement page {requested[2]}"
+                    ]
+                    if not sections:
+                        result["status"] = "page_not_found"
                 if sections:
                     result["status"] = "supplement_text"
                     result.pop("open_links", None)
@@ -261,7 +458,17 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
                     result.pop("issues", None)
         else:
             sections = evidence(doc, part)
-        if not sections:
+            if doc.source == "local" and re.fullmatch(
+                r"fig(?:ure|\.)?\s*\d+", part, re.IGNORECASE
+            ):
+                number = re.search(r"\d+", part)[0]
+                labels = caption_candidates(store, doc, row, number)
+                if labels:
+                    sections = [
+                        (p + " caption candidate", text) for p, text in labels
+                    ] + sections
+                result["match"] = "page excerpts, check caption"
+        if not sections and result["status"] != "page_not_found":
             result["status"] = "part_not_found"
             if (
                 requested
@@ -271,11 +478,13 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
                     (
                         "https://www.science.org/doi/suppl/",
                         "https://www.pnas.org/doi/suppl/",
+                        "https://journals.asm.org/doi/suppl/",
+                        "https://onlinelibrary.wiley.com/doi/suppl/",
                     )
                 )
             ):
                 result.update(status="browser_supplement_required", number=index + 1)
-        else:
+        if sections:
             text = "\n\n".join(f"## {k}\n{v}" for k, v in sections)
             result["part"] = part
             if offset:
@@ -302,14 +511,38 @@ def get(store, identifier, part="overview", budget=1200, offset=0, route="auto")
             result["text"] = text[offset:lo]
             if lo < len(text):
                 result["next_offset"] = lo
+    browser_issue = result.get("issues", {}).get("browser")
+    guidance = {
+        "login_pending": "Use the single HUJI tab via Paper Access. Requests resume into cache. Recheck offline.",
+        "resuming": "Automatic retry in progress. Recheck offline.",
+        "publisher_error": "Publisher error. Try open sources or retry later.",
+        "rate_limited": "Publisher rate limit. Try open sources or wait.",
+        "subscription_denied": "Publisher indicates a subscription restriction. Try other sources.",
+        "access_unconfirmed": "University redirect completed but access is unconfirmed. Try another source.",
+        "verification_pending": "Open Paper Access, finish publisher verification yourself, then select Verification done. Recheck offline.",
+        "challenge": "A publisher challenge needs human review. Do not retry automatically.",
+        "cancelled": "Sign-in stopped. Retry when ready.",
+        "queue_full": "Sign-in queue full. Continue after pending requests finish.",
+    }
+    if browser_issue in guidance:
+        result.pop("huji", None)
+        result.pop("browser_url", None)
+        result["next"] = guidance[browser_issue]
     result["ms"] = round((monotonic() - start) * 1000)
     while count(encode(result)) > budget:
         if result.get("sections"):
             result["sections"].pop()
         elif result.get("open_links"):
             result["open_links"].pop()
+        elif result.get("next"):
+            result.pop("next")
+        elif result.get("issues") and result.get("title"):
+            result.pop("title")
         else:
             raise ValueError("Increase budget to fit metadata")
+    if result.get("text"):
+        with suppress(sqlite3.Error, OSError):
+            history.record(store.root, doi, result.get("title") or row.get("title", ""))
     return result
 
 
@@ -320,6 +553,7 @@ def review(store, identifiers, online=False):
     dois = list(dict.fromkeys(normalize(d) for d in identifiers))
     if online and len(dois) > 10:
         raise ValueError("Use at most 10 unique DOIs per online call")
+    history.maintain(store.root)
     index = store.library()
 
     def check(doi):

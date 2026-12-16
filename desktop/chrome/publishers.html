@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper Access</title>
+<style>
+  :root {color-scheme: light dark; font: 14px/1.5 system-ui; --ink: light-dark(#135f52,#88dfc8)}
+  body {width: 310px; margin: 0 auto; padding: 20px}
+  @media (min-width: 600px) {body {width: 380px; padding-top: 12vh}}
+  h1 {font-size: 22px; line-height: 1.2; margin: 0}
+  button {display: block; width: 100%; font: inherit; font-weight: 600; padding: 10px;
+    border: 0; border-radius: 8px; background: var(--ink); color: Canvas; cursor: pointer}
+  select {min-width: 0; max-width: 100%; font: inherit}
+  a {color: var(--ink)}
+  button[hidden] {display: none}
+  label {display: flex; align-items: center; gap: 10px; padding: 4px 0; border-bottom: 1px solid #8885}
+  input {width: 17px; height: 17px; accent-color: var(--ink)}
+  small {display: block; margin-top: 14px}
+  [role=status] {color: var(--ink); font-weight: 600; margin-bottom: 0}
+</style>
+<h1>Paper Access <span style="font-size:13px">0.4.2</span></h1>
+<p>Let your assistants retrieve papers from the selected sites in this Chrome profile. Articles share a minimized reader window. Use this popup to show a pending sign-in or verification.</p>
+<button id="all" hidden>Enable all supported publishers</button>
+<div id="sites"></div>
+<label>University
+<select id="institution">
+  <option value="">Publisher access only</option>
+  <option value="huji">Hebrew University (HUJI)</option>
+</select></label>
+<small>Choosing HUJI sends the requested article link to OpenAthens when access is missing. Sign in directly with your university if prompted. The reader never sees your password.</small>
+<p id="portal" hidden><a href="https://my.openathens.net/" target="_blank" rel="noopener noreferrer">Sign in now through MyAthens</a> or wait until you need a paper.</p>
+<button id="resume" hidden>Verification done · resume</button>
+<button id="show" hidden>Open pending verification or login</button>
+<small>Chrome grants access across each selected publisher site. Paper Access checks the article address before reading. Your AI provider can receive excerpts. You handle university sign-in.</small>
+<p role="status" aria-live="polite"></p>
+<script src="publishers.js" type="module"></script>
+</html>

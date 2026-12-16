@@ -1,6 +1,6 @@
 // Only the worker builds institutional links. Neither the caller nor an article
 // can supply an identity provider, a redirect target, or a tab to inspect.
-import {address} from "./capture.mjs";
+import {address,articlePath,site} from "./capture.mjs";
 
 export function redirector(doi) {
   return "https://go.openathens.net/redirector/huji.ac.il?url=" + encodeURIComponent(address(doi));
@@ -8,8 +8,8 @@ export function redirector(doi) {
 
 export function institution(api, pause = ms => new Promise(r => setTimeout(r, ms))) {
   let pending;
-  const enabled = async origin =>
-    (await api.storage.local.get("institution")).institution === "huji" &&
+  const enabled = async (origin,review=false) =>
+    (review || (await api.storage.local.get("institution")).institution === "huji") &&
     await api.permissions.contains({origins: [origin + "/*"]});
 
   async function finish(state) {
@@ -29,14 +29,15 @@ export function institution(api, pause = ms => new Promise(r => setTimeout(r, ms
   async function check() {
     if (!pending) return {state: "cancelled"};
     const {id, origin, article, expires} = pending;
-    if (Date.now() >= expires || !(await enabled(origin))) return finish("cancelled");
+    if (Date.now() >= expires || !(await enabled(origin,pending.review))) return finish("cancelled");
     const tab = await api.tabs.get(id).catch(() => null);
     if (!tab) return finish("cancelled");
-    if (tab.active) pending.seen = true;
+    if (tab.active) pending.seen = pending.opened = true;
+    if (pending.review) return pending.confirmed ? finish("returned") : {state:"waiting"};
     if (tab.status !== "complete") return {state: "waiting"};
     // Chrome hides URLs on ungranted hosts. Only compare the return address.
     const path = tab.url?.split(/[?#]/)[0];
-    if (path === article) return finish("returned");
+    if (articlePath(pending.doi,path)) return finish("returned");
     if (path?.startsWith(origin + "/")) {
       if (/maintenance|bad gateway|service unavailable|error 5\d\d|unknown error/i.test(tab.title || ""))
         return finish("publisher_error");
@@ -47,11 +48,11 @@ export function institution(api, pause = ms => new Promise(r => setTimeout(r, ms
 
   async function start(doi, silentOnly = false) {
     const article = address(doi);
-    const origin = new URL(article).origin;
+    const origin = site(doi);
     if (!(await enabled(origin))) return {state: "institution_disabled"};
     if (pending) return {state: "login_pending"};
     const {id} = await api.tabs.create({url: redirector(doi), active: false});
-    pending = {id, origin, article, expires: Date.now() + 600000, seen: false};
+    pending = {id, doi, origin, article, expires: Date.now() + 600000, seen: false};
     // Allow time for intermediate SAML forms and silent redirects. Never
     // inspect or auto-submit a login page, even if a redirect is slow.
     for (let i = 0; i < 32; i++) {
@@ -68,5 +69,17 @@ export function institution(api, pause = ms => new Promise(r => setTimeout(r, ms
     await api.action.setBadgeText({text: "HUJI"});
     return {state: "login_pending"};
   }
-  return {start, check, get tabId() { return pending?.id; }};
+  async function review(doi,id) {
+    if (pending || !(await enabled(site(doi),true))) return false;
+    pending={id,doi,review:true,origin:site(doi),expires:Date.now()+600000,seen:true};
+    await api.action.setBadgeText({text:"!"});
+    return true;
+  }
+  function resume() {
+    if (!pending?.review || !pending.opened) return false;
+    pending.confirmed=true;
+    return true;
+  }
+  return {start, check, review, resume, get reviewing(){return !!pending?.review;},
+    opened(){if (pending) pending.opened=true;}, get tabId() { return pending?.id; }};
 }

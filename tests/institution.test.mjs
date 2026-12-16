@@ -80,3 +80,19 @@ test("background replay cannot repeatedly prompt",async()=>{
   assert.deepEqual(closed,[44]);
   assert.ok(!badge.includes("HUJI"));
 });
+
+test("verification needs the user and no institutional login",async()=>{
+  const {session,settings,tab,opened,closed,badge}=fixture({url:article});
+  settings.institution="";
+  assert.equal(await session.review(doi,44),true);
+  assert.equal(await session.review(doi,45),false);
+  assert.equal(badge.at(-1),"!");
+  assert.equal(session.resume(),false);
+  assert.equal((await session.check()).state,"waiting");
+  tab.active=true;
+  assert.equal((await session.check()).state,"waiting");
+  assert.equal(session.resume(),true);
+  assert.equal((await session.check()).state,"returned");
+  assert.deepEqual(opened,[]);
+  assert.deepEqual(closed,[]);
+});

@@ -23,6 +23,7 @@ def main():
         choices=["auto", "offline", "campus", "open", "browser"],
         default="auto",
     )
+    cmd.add_argument("--check-caption", default="")
     cmd.add_argument("--budget", type=int, default=1200)
     cmd.add_argument("--offset", type=int, default=0)
     cmd = sub.add_parser("review", help="One DOI per line on stdin or --library")
@@ -61,7 +62,15 @@ def main():
             safe_write(store.index_path, rows)
             data = {"indexed": len(rows)}
         elif args.action == "get":
-            data = get(store, args.doi, args.part, args.budget, args.offset, args.route)
+            data = get(
+                store,
+                args.doi,
+                args.part,
+                args.budget,
+                args.offset,
+                args.route,
+                args.check_caption,
+            )
         else:
             ids = (
                 list(store.library())

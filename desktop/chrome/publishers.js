@@ -66,5 +66,13 @@ institution.onchange = async () => {
 };
 show.hidden = !(await chrome.runtime.sendMessage("pending"));
 portal.hidden = !show.hidden || institution.value !== "huji";
+const resume = document.querySelector("#resume");
+resume.hidden = !(await chrome.runtime.sendMessage("review"));
+resume.onclick = async () => {
+  if (await chrome.runtime.sendMessage("resume")) {
+    resume.hidden = show.hidden = true;
+    status.textContent = "Resuming pending papers…";
+  }
+};
 show.onclick = () => chrome.runtime.sendMessage("show");
 await refresh();

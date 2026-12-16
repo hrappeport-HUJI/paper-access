@@ -4,9 +4,15 @@ import {institution} from "./institution.mjs";
 
 let session;
 async function handle(job) {
+  if (job.action === "sites") {
+    const sites=chrome.runtime.getManifest().optional_host_permissions;
+    const grants=await chrome.permissions.getAll();
+    return {state:"sites",count:sites.filter(site=>grants.origins?.includes(site)).length};
+  }
   if (job.action === "check") return session.check();
   if (job.action === "institution") return session.start(job.doi, job.silentOnly);
-  return capture(chrome, reader, job);
+  const current=session;
+  return capture(chrome, reader, {...job, onChallenge:job.replay ? undefined : id=>current.review(job.doi,id)});
 }
 
 let port;
@@ -50,9 +56,12 @@ chrome.permissions.onAdded.addListener(connect);
 chrome.permissions.onRemoved.addListener(connect);
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
+  if (msg === "review") { reply(!!session?.reviewing); return; }
+  if (msg === "resume") { reply(!!session?.resume()); return; }
   if (msg === "pending") { reply(Boolean(session?.tabId)); return; }
   if (msg === "show" && session?.tabId) {
-    chrome.tabs.update(session.tabId, {active: true}).catch(() => {});
+    const current=session;
+    chrome.tabs.update(current.tabId, {active: true}).then(()=>current.opened()).catch(() => {});
     reply(true);
     return;
   }

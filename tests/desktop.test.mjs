@@ -32,8 +32,8 @@ test("exact supported publishers only, no ambient host access",()=>{
   assert.deepEqual(manifest.permissions,["nativeMessaging","scripting","storage"]);
   assert.equal(manifest.host_permissions,undefined);
   assert.equal(manifest.content_scripts,undefined);
-  assert.deepEqual(manifest.optional_host_permissions,["https://www.nature.com/*","https://www.pnas.org/*","https://www.science.org/*"]);
-  for(const bad of ["10.1038/../login","10.1111/abc",doi+"?x",doi+"/file",doi+"%2f",doi+"#login",doi+"@x",{}])
+  assert.deepEqual(manifest.optional_host_permissions,["https://www.nature.com/*", "https://www.pnas.org/*", "https://www.science.org/*", "https://link.springer.com/*", "https://onlinelibrary.wiley.com/*", "https://academic.oup.com/*", "https://journals.asm.org/*", "https://ieeexplore.ieee.org/*", "https://www.sciencedirect.com/*"]);
+  for(const bad of ["10.1038/../login","10.9999/abc",doi+"?x",doi+"/file",doi+"%2f",doi+"#login",doi+"@x",{}])
     assert.throws(()=>address(bad));
 });
 test("declining a site opens nothing",async()=>{
@@ -148,4 +148,55 @@ test("article may finish after 15 seconds but stops before the host alarm",async
     assert.ok(clock<24000);
     assert.equal(log.at(-1),"close");
   }
+});
+
+test("expanded routes require an approved article path and matching DOI",async()=>{
+  const {articlePath,site}=await import("../desktop/chrome/capture.mjs");
+  for(const [d,h,p] of [
+    ["10.1007/bf123","link.springer.com","/article/10.1007/BF123"],
+    ["10.1002/a","onlinelibrary.wiley.com","/doi/full/10.1002/a"],
+    ["10.1093/journal/id-23","academic.oup.com","/journal/article/4/2/999"],
+    ["10.1093/journal.abc","academic.oup.com","/journal/article/12/3/321"],
+    ["10.1128/x","journals.asm.org","/doi/10.1128/x"],
+    ["10.1109/x","ieeexplore.ieee.org","/document/12345/"],
+    ["10.1016/x","www.sciencedirect.com","/science/article/pii/S12345678"]
+  ]) {
+    const u="https://"+h+p;
+    assert.equal(site(d),"https://"+h);
+    assert.ok(articlePath(d,u));
+    for(const bad of [u+"?key=x",u+"#x",u.replace(h,h+".invalid"),site(d)+"/login"]) assert.ok(!articlePath(d,bad));
+    const {api}=fake();
+    api.permissions.contains=async ({origins})=>origins[0]===site(d)+"/*";
+    api.tabs.create=async()=>({id:1});
+    api.tabs.get=async()=>({url:u,status:"complete"});
+    api.scripting.executeScript=async ({args})=>{
+      assert.deepEqual(args,[u,0,true,d]);
+      return [{result:{state:"ready"}}];
+    };
+    assert.equal((await capture(api,null,{doi:d},pause)).state,"ready");
+  }
+});
+
+test("leave the challenge tab to the user and do not try to solve it",async()=>{
+  const {api,log}=fake();
+  api.scripting.executeScript=async()=>[{result:{state:"challenge"}}];
+  const result=await capture(api,null,{doi,onChallenge:async id=>id===1},pause);
+  assert.equal(result.state,"verification_pending");
+  assert.deepEqual(log,["open"]);
+});
+
+test("Oxford journal slash is specific, and query strings never reach the reader", async()=>{
+  assert.equal(address("10.1093/demo/item"),"https://academic.oup.com/demo/article-lookup/doi/10.1093/demo/item");
+  for (const d of ["10.1093/demo/../item","10.1093/demo/item/other","10.1126/demo/item"]) assert.throws(()=>address(d));
+  const {api}=fake();
+  const d="10.1016/x", canonical="https://www.sciencedirect.com/science/article/pii/S123456789";
+  let current=canonical+"?via=identifier";
+  api.permissions.contains=async()=>true;
+  api.tabs.create=async()=>({id:1});
+  api.tabs.get=async()=>({url:current,status:"complete"});
+  api.tabs.update=async (id,{url})=>{assert.equal(url,canonical);current=url};
+  api.scripting.executeScript=async({args})=>{
+    assert.deepEqual(args,[canonical,0,true,d]);return [{result:{state:"ready"}}];
+  };
+  assert.equal((await capture(api,null,{doi:d},pause)).state,"ready");
 });

@@ -9,16 +9,15 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .documents import Document, normalize, substantial
 from .library import Store
-from .routes import publisher
+from .routes import browser_supported, publisher
 
 MAX_BYTES = 2_800_000
-HOSTS = {"www.science.org", "www.pnas.org", "www.nature.com"}
 
 
 def target(identifier):
     doi = normalize(identifier)
     url = publisher(doi)
-    if urlsplit(url).hostname not in HOSTS:
+    if not browser_supported(doi):
         raise ValueError("Unsupported publisher for browser capture")
     return doi, url
 
@@ -38,14 +37,22 @@ def supplement(doi, link):
     ):
         return None
     host = urlsplit(publisher(doi)).hostname
-    if host == "www.nature.com":
+    if host in {"www.nature.com", "link.springer.com"}:
         if u.netloc not in {
             "static-content.springer.com",
             "media.springernature.com",
         } or not path.lower().startswith("/esm/art:" + doi + "/"):
             return None
-    elif u.netloc != host or not path.lower().startswith(
-        "/doi/suppl/" + doi + "/suppl_file/"
+    elif (
+        host
+        not in {
+            "www.science.org",
+            "www.pnas.org",
+            "journals.asm.org",
+            "onlinelibrary.wiley.com",
+        }
+        or u.netloc != host
+        or not path.lower().startswith("/doi/suppl/" + doi + "/suppl_file/")
     ):
         return None
     return {"file": path.rsplit("/", 1)[1], "url": link}
@@ -65,8 +72,38 @@ def pairs(items):
     return items
 
 
+def article_url(doi, actual):
+    expected = publisher(doi)
+    if not isinstance(actual, str) or not actual.isascii() or ".." in actual:
+        return False
+    if not expected.startswith("https://doi.org/") and actual.lower() == expected:
+        return True
+    if doi.startswith("10.1109/"):
+        return bool(
+            re.fullmatch(r"https://ieeexplore\.ieee\.org/document/\d{1,14}/?", actual)
+        )
+    if doi.startswith("10.1016/"):
+        return bool(
+            re.fullmatch(
+                r"https://www\.sciencedirect\.com/science/article/(?:abs/)?pii/[A-Za-z0-9]{8,30}",
+                actual,
+            )
+        )
+    if doi.startswith("10.1093/"):
+        return bool(
+            re.fullmatch(
+                r"https://academic\.oup\.com/[a-zA-Z0-9-]+/(?:advance-)?article/[A-Za-z0-9./_-]+",
+                actual,
+            )
+        )
+    return doi.startswith(("10.1002/", "10.1111/", "10.1128/")) and actual.lower() in {
+        expected.replace("/doi/", "/doi/full/"),
+        expected.replace("/doi/", "/doi/abs/"),
+    }
+
+
 def parse(identifier, raw, digest):
-    doi, url = target(identifier)
+    doi, _url = target(identifier)
     if len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Incomplete browser capture")
     data = json.loads(raw)
@@ -74,7 +111,7 @@ def parse(identifier, raw, digest):
         not isinstance(data, dict)
         or not isinstance(data.get("doi"), str)
         or normalize(data["doi"]) != doi
-        or data.get("url") != url
+        or not article_url(doi, data.get("url"))
     ):
         raise ValueError("Publisher or DOI mismatch")
     title = data.get("title")
@@ -103,7 +140,7 @@ def parse(identifier, raw, digest):
     return Document(
         doi,
         title,
-        "browser: " + urlsplit(url).hostname,
+        "browser: " + urlsplit(data["url"]).hostname,
         "published",
         body + figures,
         list(files.values()),

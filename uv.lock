@@ -617,7 +617,7 @@ wheels = [
 
 [[package]]
 name = "paper-access"
-version = "0.3.0"
+version = "0.4.1"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

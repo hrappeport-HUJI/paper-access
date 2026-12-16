@@ -234,3 +234,44 @@ MCP tokens use o200k_base on the returned payloads. They exclude prompts, agent 
 Agent timing includes scripting and inspection. GPT's start time was estimated. The approximate allowances were four minutes plus three minutes. Claude ran up to three overlapping MCP calls and opened a separate session for a follow-up. Its summed client duration includes overlapping waits. The server reported 159.4 s of work across those calls, compared with 42.5 s for GPT. Both agents queued two different tasks for one Science paper before reviewing the first challenge. GPT also queued two PMC downloads before inspecting the responses. Neither retried those challenges after review.
 
 For the next paired test, give both models a shared reliable Mac retrieval option, keep the rest of their tools available, and compare equal elapsed budgets with and without PA. Track when a request adds a new passage, avoids work through reuse, or consumes time without a gain. Keep the preserved-answer analysis as a separate check.
+
+## Expanded publisher access · 16 December 2026
+
+GPT 6.3 and Claude Opus 5.5 independently used general Mac retrieval tools on the original 30 papers plus six held-out Figure 2 tasks. The eight shared misses from the previous paired trial are a subset of the 30. The six additional DOIs were absent from the previous 30, 12 and six-paper screens. These are selected, checkable papers. They do not represent journal-wide access rates.
+
+Both agents froze their Mac answers, then used the 0.4.0 MCP to fill gaps or verify editions. We verified both baseline checksums. Each agent had about four minutes per stage. The MCP had separate empty stores and no access to the library or prior extractions. The agents shared a Chrome profile, session and publisher queue. The companion confirmed nine granted sites and an independent Nature request identified HUJI access. The preceding paired run did not have the same direct access. No hosted discovery tools were used in either stage.
+
+| Papers with every requested passage | GPT Mac → with PA | Claude Mac → with PA | Either model Mac → with PA |
+|---|---:|---:|---:|
+| Eight previous misses | 0 → 1 | 0 → 2 | 0 → 2 |
+| Original 30 | 22 → 23 | 19 → 22 | 22 → 24 |
+| Six held out | 4 → 5 | 3 → 4 | 4 → 5 |
+| All 36 | 26 → 28 | 22 → 26 | 26 → 29 |
+
+| Evidence | GPT Mac → with PA | Claude Mac → with PA |
+|---|---:|---:|
+| Figure 2 / 33 | 25 → 27 | 22 → 25 |
+| Supplement physical page two / 6 | 3 → 3 | 2 → 3 |
+| All excerpts / 39 | 28 → 30 | 24 → 28 |
+
+The primary check uses the first 28 normalized alphanumeric characters of the requested published passage, as before. Each incremental match was confirmed in the actual recorded tool response. A correct excerpt from another edition counts when it matches. A matching prefix establishes neither full access nor scientific understanding. No correct answer was lost. The overlap after PA was 25 complete papers for both, three only for GPT, one only for Claude and seven for neither.
+
+Both agents added a previously missed Springer paper and a held-out Springer paper through the new Chrome PDF reader. Claude also corrected a preprint numbering mismatch from a third Springer PDF and recovered a BMC supplementary page through the NLM PMC manifest. The BMC paper was already complete for GPT. Claude supplied only a keyword for the comparison, so the structured comparison returned unverified. The published caption itself settled it. GPT retained the wrong draft caption when its published request handed off. The corrected answer counts for Claude alone.
+
+Of the eight earlier misses, Science, Wiley and ASM reported pending human verification. PNAS returned a challenge. IEEE timed out. Oxford's two-part DOI suffix was outside the initial parser. A held-out Elsevier paper also handed off. No assisted retry has been included. A pending state may refer to an existing shared verification queue. Neither challenges nor missing article text establish subscription status.
+
+| Cost | GPT | Claude |
+|---|---:|---:|
+| Baseline wall seconds | 212.3 | 92 |
+| Additional wall seconds | 135.0 | 235 |
+| Total seconds | 347.3 | 327 |
+| Baseline requests reported | 60 | 34 |
+| Valid MCP calls | 13 | 15 |
+| Valid response tokens | 2,292 | 3,166 |
+| All response tokens | 2,292 | 3,387 |
+
+Tokens count the serialized MCP response payloads with o200k_base. Full billed tokens were unavailable. Claude initially submitted 17 invalid token budgets. Local validation rejected these before network use. Its time and total response count include those errors. GPT's script received three HTTP 203 responses before recognizing the challenge and stopping. Agents chose their own routes and stopped at challenges, sometimes leaving later tasks unattempted. These are end-to-end outcomes for one trial, with more time available for PA. They do not isolate the effect versus an equal-duration Mac retry. The union is descriptive and requires both agents' evidence.
+
+### Subsequent checks kept out of the scores
+
+Version 0.4.1 accepts the Oxford journal/identifier DOI format, handles tagged landing URLs on selected publishers, permits the bounded Springer identity redirect and keeps publisher verification separate from the university sign-in cooldown. It also offers optional extended source discovery. A fresh direct campus read of the renumbered paper returned the published PDF. Replaying both frozen preprint excerpts against it matched published Figure 3. These were targeted checks, not another model run. An isolated Chromium test exercised all six new destinations with synthetic content, explicit verification, sign-in and queue recovery. A passing fixture does not guarantee that a live publisher renders a supported layout.

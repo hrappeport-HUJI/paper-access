@@ -41,7 +41,7 @@ async function popup(accepted) {
   return {button,status,checks,requests,removed,school,settings};
 }
 
-test("one explicit request for the three optional hosts, then independent revocation",async()=>{
+test("one explicit request for all optional hosts, then independent revocation",async()=>{
   const {button,status,checks,requests,removed} = await popup(true);
   assert.equal(requests.length,0);
   assert.equal(button.hidden,false);
@@ -54,7 +54,7 @@ test("one explicit request for the three optional hosts, then independent revoca
   checks[1].checked=false;
   await checks[1].onchange();
   assert.deepEqual(removed,[[sites[1]]]);
-  assert.deepEqual(checks.map(x=>x.checked),[true,false,true]);
+  assert.deepEqual(checks.map(x=>x.checked),sites.map((_,i)=>i!==1));
   assert.equal(button.hidden,false);
   assert.equal(requests.length,1);
 });

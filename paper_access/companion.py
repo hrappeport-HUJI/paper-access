@@ -4,7 +4,6 @@ import base64
 import fcntl
 import json
 import os
-import re
 import secrets
 import select
 import signal
@@ -41,8 +40,6 @@ def request(store, doi, number=None):
 
 def job_for(store, doi, number):
     doi, url = target(doi)
-    if not re.fullmatch(r"10\.\d+/[a-z0-9][a-z0-9._-]*", doi):
-        raise ValueError("Unsupported DOI")
     job = {"id": secrets.token_hex(16), "doi": doi}
     if number is not None:
         doc = store.cached(doi, browser=True)
@@ -83,6 +80,20 @@ def accept(store, job, reply):
     if reply.get("id") != job["id"]:
         raise ValueError("Unexpected response")
     state = reply["state"]
+    if (
+        "pdf" not in job
+        and state == "article_pdf"
+        and job["doi"].startswith("10.1007/")
+    ):
+        from .documents import publisher_pdf
+
+        doc = publisher_pdf(
+            job["doi"], reply["title"], base64.b64decode(reply["data"], validate=True)
+        )
+        if not doc:
+            return "invalid"
+        store.save(doc, browser=True)
+        return "captured"
     if "pdf" in job and state == "pdf":
         from .service import read_supplement
 
@@ -105,6 +116,7 @@ def accept(store, job, reply):
         "publisher_error",
         "rate_limited",
         "challenge",
+        "verification_pending",
         "invalid",
     ):
         return state
@@ -129,6 +141,7 @@ class Recovery:
     def __init__(self, store):
         self.store = store
         self.waiting = {}
+        self.pending_reason = "login_pending"
         self.resuming = {}
         self.backoff = {}
         self.next_check = 0
@@ -141,7 +154,7 @@ class Recovery:
 
     def capture(self, job):
         result = accept(self.store, job, exchange(job))
-        if result in ("publisher_error", "rate_limited"):
+        if result in ("publisher_error", "rate_limited", "challenge"):
             self.pause(job, result)
         return result
 
@@ -155,21 +168,37 @@ class Recovery:
     def handle(self, job, *, replay=False):
         key = (job["doi"], job.get("pdf"))
         if key in self.waiting:
-            return "login_pending"
+            return self.pending_reason
+        if (
+            self.waiting
+            and self.pending_reason == "verification_pending"
+            and any(
+                d.split("/")[0] == job["doi"].split("/")[0] for d, _ in self.waiting
+            )
+        ):
+            if len(self.waiting) >= 200:
+                return "queue_full"
+            self.waiting[key] = job
+            return self.pending_reason
         if key in self.resuming:
             return "resuming"
         until, reason = self.backoff.get(job["doi"].split("/")[0], (0, None))
         if monotonic() < until:
             return reason
 
-        result = self.capture(job)
+        result = self.capture({**job, "replay": True} if replay else job)
+        if result == "verification_pending":
+            self.pending_reason = result
+            self.waiting[key] = job
+            self.next_check = monotonic() + 1
+            return result
         if result not in ("access_required", "no_body"):
             return result
         if self.waiting:
             if len(self.waiting) >= 200:
                 return "queue_full"
             self.waiting[key] = job
-            return "login_pending"
+            return self.pending_reason
 
         state = self.control(
             "institution",
@@ -181,8 +210,13 @@ class Recovery:
         if state == "returned":
             # A redirect is never proof of access. Validate a new direct capture.
             retry = self.capture({**job, "id": secrets.token_hex(16)})
+            if retry == "verification_pending":
+                self.pending_reason = retry
+                self.waiting[key] = job
+                self.next_check = monotonic() + 1
             return "access_unconfirmed" if retry == "access_required" else retry
         if state == "login_pending":
+            self.pending_reason = state
             self.waiting[key] = job
             self.next_check = monotonic() + 1
         if state in ("publisher_error", "rate_limited"):
@@ -205,7 +239,8 @@ class Recovery:
             if state == "waiting":
                 self.next_check = monotonic() + 1
                 return
-            self.silent_until = monotonic() + 60
+            if self.pending_reason == "login_pending":
+                self.silent_until = monotonic() + 60
             if state == "returned":
                 self.resuming.update(self.waiting)
             elif state in ("publisher_error", "rate_limited"):
@@ -263,8 +298,14 @@ def serve(store):
                         if len(data) > 1024:
                             raise ValueError("Large request")
                         doi, number = json.loads(data)
-                        job = job_for(store, doi, number)
-                        outcome = recovery.handle(job)
+                        if doi == "sites" and number is None:
+                            result = exchange(
+                                {"id": secrets.token_hex(16), "action": "sites"}
+                            )
+                            outcome = "sites:" + str(int(result["count"]))
+                        else:
+                            job = job_for(store, doi, number)
+                            outcome = recovery.handle(job)
                     except (
                         OSError,
                         ValueError,

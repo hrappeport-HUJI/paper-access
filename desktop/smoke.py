@@ -53,7 +53,7 @@ async def run(build):
         )
         manifest = ext / "manifest.json"
         data = json.loads(manifest.read_text())
-        # Pre-grant PNAS only to the test copy, never a real profile.
+        # Grant all except Nature to the test copy, never a real profile.
         # Retain the original list of selectable sites for the popup. Chrome
         # drops PNAS from optional_host_permissions once the fixture pre-grants it.
         popup = ext / "publishers.js"
@@ -63,7 +63,8 @@ async def run(build):
                 json.dumps(data["optional_host_permissions"]),
             )
         )
-        data["host_permissions"] = [data["optional_host_permissions"].pop(1)]
+        data["host_permissions"] = data["optional_host_permissions"][1:]
+        data["optional_host_permissions"] = data["optional_host_permissions"][:1]
         manifest.write_text(json.dumps(data))
         profile = base / "profile"
         hosts = profile / "NativeMessagingHosts"
@@ -100,9 +101,46 @@ async def run(build):
                 authorized = set()
                 redirects = []
 
+                from paper_access.routes import publisher
+
+                landings = {
+                    "10.1007/synthetic": "https://link.springer.com/article/10.1007/Synthetic",
+                    "10.1093/demo/test": "https://academic.oup.com/demo/article/17/2/333",
+                    "10.1002/demo": "https://onlinelibrary.wiley.com/doi/full/10.1002/demo",
+                    "10.1128/demo": "https://journals.asm.org/doi/10.1128/demo",
+                    "10.1109/demo": "https://ieeexplore.ieee.org/document/12345/",
+                    "10.1016/demo": "https://www.sciencedirect.com/science/article/pii/S987654321",
+                }
+                lookup = {
+                    publisher(d): u for d, u in landings.items() if publisher(d) != u
+                }
+                review = "10.1128/verify"
+                landings[review] = publisher(review)
+
                 async def route(r):
                     dest = r.request.url
-                    if dest.startswith(
+                    if dest in lookup:
+                        await r.fulfill(
+                            content_type="text/html",
+                            body=f"<script>location.replace({json.dumps(lookup[dest])})</script>",
+                        )
+                    elif dest == publisher(review) and dest not in authorized:
+                        await r.fulfill(
+                            content_type="text/html",
+                            body="<title>Just a moment...</title>",
+                        )
+                    elif dest in landings.values():
+                        identifier = next(d for d, u in landings.items() if u == dest)
+                        await r.fulfill(
+                            content_type="text/html",
+                            body=f"""
+                        <meta name="citation_doi" content="{identifier}"><h1>Mock paper</h1>
+                        <div class="article-body"><section data-title="Main"><h2>Main</h2>
+                        <p>{"Some synthetic content about measurements. " * 50}</p>
+                        <figure><figcaption>Fig. 2. Sample plot</figcaption></figure>
+                        </section></div>""",
+                        )
+                    elif dest.startswith(
                         "https://go.openathens.net/redirector/huji.ac.il?"
                     ):
                         [target] = parse_qs(urlsplit(dest).query)["url"]
@@ -227,6 +265,33 @@ async def run(build):
                         timeout=30,
                     )
 
+                for d in list(landings)[:-1]:
+                    result = await read(d)
+                    assert result.get(
+                        "via"
+                    ) == "chrome" and "Sample plot" in result.get("text", ""), (
+                        d,
+                        result,
+                    )
+                print(
+                    "Six new article destinations verified on synthetic pages",
+                    flush=True,
+                )
+                assert (await read(review))["issues"][
+                    "browser"
+                ] == "verification_pending"
+                await page.reload()
+                await page.locator("#show").click()
+                authorized.add(publisher(review))
+                await page.locator("#resume").click()
+
+                async def verified():
+                    while not store.cached(review, browser=True):
+                        await asyncio.sleep(0.2)
+
+                await asyncio.wait_for(verified(), timeout=8)
+                print("Explicit verification and single replay verified", flush=True)
+                await page.bring_to_front()
                 assert (await read(gated[0]))["issues"]["browser"] == "access_required"
                 assert not redirects
                 await page.locator("#institution").select_option("huji")

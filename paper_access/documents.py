@@ -177,7 +177,11 @@ def jats(doi, data):
     walk(body, "Body")
     if not title or not substantial(sections):
         return None
-    for fig in body.iter("fig"):
+    for fig in [
+        *body.iter("fig"),
+        *root.findall("./floats-group//fig"),
+        *root.findall("./back/app-group//fig"),
+    ]:
         if caption := txt(fig.find("caption")):
             sections.append([txt(fig.find("label")) or "Figure", caption])
     files = {}
@@ -193,6 +197,15 @@ def jats(doi, data):
                         :120
                     ],
                 }
+    # Some publishers put their supplement in a media element inside a paragraph.
+    for node in root.iter("media"):
+        name = node.get("{http://www.w3.org/1999/xlink}href", "")
+        if (
+            SUPP.search(name)
+            and re.fullmatch(r"[A-Za-z0-9_.()-]+\.(?i:pdf|zip)", name)
+            and ".." not in name
+        ):
+            files.setdefault(name, {"file": name})
     pmcid = (
         meta.findtext("article-id[@pub-id-type='pmcid']")
         or meta.findtext("article-id[@pub-id-type='pmc']")
@@ -254,4 +267,108 @@ def read_pdf(doi, title, path, supplements):
         sections,
         supplements,
         identity="first-page DOI and title" if doi_match else "indexed title only",
+    )
+
+
+def publisher_pdf(doi, title, data):
+    """Only called for a verified Springer DOI page and its exact publisher PDF."""
+    if (
+        not isinstance(title, str)
+        or not 3 <= len(title) <= 700
+        or not data.startswith(b"%PDF-")
+        or len(data) > 16_000_000
+    ):
+        return None
+    try:
+        raw = subprocess.run(
+            ["pdftotext", "-enc", "UTF-8", "-raw", "-", "-"],
+            input=data,
+            timeout=10,
+            check=True,
+            capture_output=True,
+        ).stdout.decode("utf8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pages = raw.split("\f")
+    first = clean(pages[0])[:2800]
+    if len(folded(title)) < 16 or folded(title) not in folded(first):
+        return None
+    printed = re.search(
+        r"\b(?:doi\s*:?\s*|doi\.org/)(10\.\d{4,9}/[\w.()-]+)", first, re.IGNORECASE
+    )
+    if printed and printed[1].rstrip(".").lower() != doi:
+        return None
+    sections = [
+        [f"Page {n}", clean(page)] for n, page in enumerate(pages, 1) if clean(page)
+    ]
+    if not substantial(sections) or len(sections) < 2:
+        return None
+    for page in pages:
+        for match in re.finditer(
+            r"^(?:Fig\.|Figure)\s*(\d+)(?:[.:]\s+|\s+(?=[A-Z(]))", page, re.MULTILINE
+        ):
+            sections.append(
+                ["Figure " + match[1], clean(page[match.end() : match.end() + 1200])]
+            )
+    return Document(
+        doi,
+        title,
+        "Springer PDF",
+        "published",
+        sections,
+        identity="publisher DOI and PDF title",
+    )
+
+
+def pmc_article(doi, pmcid, data):
+    """Fallback for PMC records outside the downloadable XML collection."""
+    if not re.fullmatch(r"PMC\d+", pmcid):
+        return None
+    soup = BeautifulSoup(data, "lxml")
+    tag = soup.select_one('meta[name="citation_doi"]')
+    title = soup.select_one('meta[name="citation_title"]')
+    body = soup.select_one("article section.main-article-body")
+    if not body or not title or not tag or tag.get("content", "").lower() != doi:
+        return None
+    if soup.select_one(".retraction, .retracted, .retraction-notice"):
+        return None
+    paragraphs = [
+        clean(p.get_text(" ", strip=True))
+        for p in body.select("p")
+        if not p.find_parent(["figure", "table", "aside"])
+        and not p.find_parent(class_="abstract")
+    ]
+    sections = [["Main", "\n".join(paragraphs)]]
+    if not substantial(sections):
+        return None
+    for fig in body.select("figure"):
+        label = fig.select_one(".obj_head")
+        cap = fig.select_one("figcaption,.caption")
+        if label and cap:
+            sections.append(
+                [clean(label.get_text()), clean(cap.get_text(" ", strip=True))]
+            )
+    files = {}
+    for link in soup.select("article a[href]"):
+        path = link["href"]
+        if (
+            re.fullmatch(
+                r"/articles/instance/"
+                + pmcid[3:]
+                + r"/bin/[a-zA-Z0-9_.()-]+\.(?i:pdf|zip)",
+                path,
+            )
+            and ".." not in path
+        ):
+            files[path] = {
+                "file": path.split("/")[-1],
+                "url": "https://pmc.ncbi.nlm.nih.gov" + path,
+            }
+    return Document(
+        doi,
+        title["content"],
+        "PMC HTML " + pmcid,
+        "repository copy",
+        sections,
+        list(files.values()),
     )

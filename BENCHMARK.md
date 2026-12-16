@@ -191,3 +191,46 @@ The most direct improvements are to extract out-of-body figures and linked suppl
 | Science / AAAS | 1/2 | 1/2 |
 | Springer journals | 2/2 | 0/2 |
 | Wiley | 1/2 | 1/2 |
+
+## Paper Access as a fallback · 16 December 2026
+
+The same 30 papers, 27 Figure 2 captions and six supplementary PDF page-two tasks as the earlier campus comparison were given to GPT 6.3 Astra and Claude Opus 5.5. Both used general Mac tools, froze their answers and could then use the installed Paper Access 0.3.0 MCP on missing evidence. Neither agent saw the other’s work, local references or prior extractions. The MCP ran with an isolated store per model and could request fresh captures through the same extension-enabled Chrome profile. Browser session state was shared. No model had credentials.
+
+The network had changed since the earlier run. A fresh check outside Chrome no longer retrieved the body of either of two Nature subscription papers. These results measure additional evidence under the conditions of this run. Do not compare raw totals with the earlier campus run as an estimate of the effect of changing networks.
+
+| Agent | Complete papers / 30 | Captions / 27 | SI page two / 6 | Added papers | Lost papers |
+|---|---:|---:|---:|---:|---:|
+| GPT 6.3 Astra | 22 → 22 | 21 → 21 | 3 → 3 | 0 | 0 |
+| Claude Opus 5.5 | 1 → 11 | 1 → 12 | 0 → 1 | 10 | 0 |
+
+| Complete paper overlap | GPT only | Both | Claude only | Neither |
+|---|---:|---:|---:|---:|
+| Mac tools | 21 | 1 | 0 | 8 |
+| Mac tools plus PA | 11 | 11 | 0 | 8 |
+
+The reference criterion remained the first 28 normalized alphanumeric characters of each requested passage. Matching across editions counts only if the requested passage agrees with the published reference. A paper is complete only if all requested passages match. Missing answers and version differences are kept in the denominator.
+
+The design preserves answers already supplied. New evidence has to match the reference and be traceable to the additional tool. This controls replacement of existing answers. It does not establish how a model will allocate its time when all tools are available at the outset. Each run had extra time for fallback. There was no equally long control retry with ordinary Mac tools alone.
+
+| Extra tool use | Papers queried | MCP calls | Sum of client call seconds | Response tokens |
+|---|---:|---:|---:|---:|
+| GPT 6.3 Astra | 7 | 8 | 42.8 | 819 |
+| Claude Opus 5.5 | 29 | 33 | 466.4 | 6,119 |
+
+MCP tokens use o200k_base on the returned payloads. They exclude prompts, agent reasoning and tool overhead. Total billed tokens were unavailable. One run per model on selected papers cannot establish a population success rate.
+
+### What changed
+
+- GPT used several sources directly. Its 24 correct passages out of 33 stayed at 24. It tried PA on seven papers. An eighth miss was a real preprint caption whose figure was renumbered in the journal. The agent believed the task was complete and never requested a check.
+- Claude went from one to 13 correct passages. Ten new captions came from NLM PubMed Central, completing nine papers. One further paper required both a caption from a fresh Nature capture marked HUJI and page two from the associated supplement. One BMC paper gained its caption but still lacked the supplement. Every new passage was checked against the MCP response. The saved rows contained 12 final captions, one fewer than the agent reported.
+- Every passage Claude recovered was already present in the GPT baseline. Together the agents covered 22 complete papers before and after. Neither agent overwrote any supplied answer. The shared gaps included two Springer papers, one each from Science, PNAS, ASM, Wiley, Oxford and IEEE. Science and PNAS returned browser challenges.
+- Claude tried only Europe PMC before adding PA. Its 28 requests reached 25 distinct papers, with 15 request errors reported as timeouts and four HTTP 503 responses. Eight of the ten added papers had been attempted and two had never been reached. That makes this good evidence that a second route can help during a service failure. It is a weak estimate of the benefit over a reliable multi-source baseline.
+
+| Agent wall time | Mac stage | PA stage | End to end including transition |
+|---|---:|---:|---:|
+| GPT | ~212 s | 61 s | ~277 s |
+| Claude | 226 s | 184 s | 429 s |
+
+Agent timing includes scripting and inspection. GPT's start time was estimated. The approximate allowances were four minutes plus three minutes. Claude ran up to three overlapping MCP calls and opened a separate session for a follow-up. Its summed client duration includes overlapping waits. The server reported 159.4 s of work across those calls, compared with 42.5 s for GPT. Both agents queued two different tasks for one Science paper before reviewing the first challenge. GPT also queued two PMC downloads before inspecting the responses. Neither retried those challenges after review.
+
+For the next paired test, give both models a shared reliable Mac retrieval option, keep the rest of their tools available, and compare equal elapsed budgets with and without PA. Track when a request adds a new passage, avoids work through reuse, or consumes time without a gain. Keep the preserved-answer analysis as a separate check.

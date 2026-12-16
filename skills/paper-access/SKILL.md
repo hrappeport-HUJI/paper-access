@@ -3,6 +3,8 @@ name: paper-access
 description: Recover missing full text, figures or supplements for known DOIs, or triage paper availability during a literature review. Keep native search for discovery and skip retrieval when the needed evidence is already available.
 ---
 
+Keep using native search and the Mac's ordinary retrieval tools. Use Paper Access for gaps, alongside those tools. Keep verified evidence for each requested item and skip redundant requests. If sources disagree, check the edition and figure or page numbering before changing an answer. A failed lookup leaves earlier evidence intact.
+
 Use the paper-access MCP if available. For local CLI use the virtual environment next to this repository's pyproject.toml. Run its paper-access executable with get DOI --part overview or pipe one DOI per line to review.
 
 - For a large review, send up to 200 known DOIs to review_papers. Start offline. Resolve misses in small online groups only when needed. Preserve original ordering by DOI. A local miss says nothing about subscription status.

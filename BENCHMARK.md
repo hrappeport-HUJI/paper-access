@@ -119,3 +119,75 @@ The user-enabled extension in the campus Chrome profile captured all seven artic
 After reloading version 0.2.2, we requested the three missing supplements by number from the existing Chrome article manifests. No browser PDF text cache entries existed for these files. The two PNAS requests took 7.679 and 7.621 s and the Science request took 12.801 s including extraction. Each returned the correct six words from physical page two. The files yielded 13, 21 and 53 pages of text respectively. The 28.101 s sum covers these three requests only. We tested the longer article timeout separately with simulated slow loading.
 
 To isolate this result, a temporary cache contained only the seven Chrome article captures and their browser-sourced supplement text, with no library index, local PDFs or T3 captures. Both installed MCP server commands returned all seven matches and all three filenames. The seven reads took 163.0 ms for Claude’s configuration and 155.3 ms for ChatGPT’s, with 1,914 o200k_base response tokens each. This measures server replay, excluding startup and model inference. It combines the original article captures with the fixed downloads. It does not measure desktop chat tool selection or a fresh end-to-end run of all seven articles after the update.
+
+## Mac retrieval versus Paper Access 0.3.0 · 16 December 2026
+
+**Use general Mac retrieval for fresh evidence and preserve it as a fallback.** In this campus test a general-purpose agent completed 24 of 30 papers. A second agent restricted to Paper Access completed 13. Both succeeded on the same 13, only the general agent succeeded on 11, and both missed six. No additional paper was completed by the MCP. This evaluates the tool on its own. The union is a retrospective calculation, not a run of a hybrid agent.
+
+### Scope and scoring
+
+Two separate, same-model Codex agents received the same 30 title and DOI pairs, evidence requests and approximate time allowance. Each worked independently on the same Mac while HUJI access was confirmed by a publisher. This was one run per workflow, without replication across model providers. The sample was selected for publisher diversity and available PDF references. It includes open and subscription content. The 19 groups below reflect journal platforms and imprints, some under shared ownership. No population coverage estimate is implied.
+
+The general agent could use local network requests, scripts, PDFs, repositories and a clean browser. It wrote retrieval and extraction scripts, with overlapping network requests. The other used the installed stdio MCP with a fresh data directory and a bridge limited to new captures through the enabled Chrome companion. It made sequential calls and could retry missing sections or supplements. Both were asked to limit strategies per DOI, with discretion over individual requests. Neither had the answer files, local library, prior extractions or hosted search. Browser session state differed by design. The extension had the normal Chrome session, while the general agent used an isolated browser.
+
+The task requested up to 75 characters from the start of Figure 2’s caption, physical page two of a specified supplementary PDF, or both. Each reference came from an independently held PDF. Scoring compared the first 28 alphanumeric characters after Unicode normalization, case folding, removal of figure labels or leading page numbers, and ignoring punctuation and spacing. This accommodates a short caption and PDF layout differences. Each paper needed every requested text match. A filename or URL alone earned no credit.
+
+| Evidence | Mac agent | Paper Access |
+|---|---:|---:|
+| Complete papers | 24/30 | 13/30 |
+| Figure 2 captions | 23/27 | 13/27 |
+| Supplement page 2 | 3/6 | 2/6 |
+| All evidence requests | 26/33 | 15/33 |
+| Three Chrome-supported groups | 4/6 | 4/6 |
+| Other groups | 20/24 | 9/24 |
+
+All nonempty excerpt answers matched the prefix criterion. Requiring the entire returned normalized excerpt to match the PDF start gives 23 versus 12 complete papers. One Mac result from an author manuscript phrased a panel label differently and one MCP extraction omitted a panel letter. The primary score accepts matching evidence across editions. One Mac caption came from an arXiv preprint and matched the PDF reference. Excluding this answer alone gives 23 versus 13. Other repository and author copies were allowed. These scores do not establish version-of-record access or comprehension. The three supplements recovered by the Mac agent matched the reference PDFs byte for byte, including one saved under a different local name.
+
+### Elapsed time and tokens
+
+| Measurement | Mac agent | Paper Access |
+|---|---:|---:|
+| Approximate agent wall time, including scripting | 4 min 10 s | 3 min 30 s |
+| Sum of logged retrieval times | 131.7 s | 135.0 s |
+| Median cumulative retrieval time per paper | 2.32 s | 2.50 s |
+| Recorded operations | 93 requests or navigations | 44 MCP calls |
+| Warm repeat of 15 common excerpts | 391 ms | 26 ms |
+
+The two operation counts measure different layers. A single MCP call can make several network requests. The general agent spent 94.1 seconds in overlapping retrieval activity. The elapsed totals include different amounts of scripting, inspection and waiting. A 40-second difference between two individual runs is weak evidence of a speed advantage.
+
+The MCP returned 12,112 o200k_base tokens. The Mac agent measured 8,227 tokens in a subset of printed input and shell output. These are different measurements and neither includes full provider usage. There is no reliable token-cost winner. Serializing just DOI, caption, supplement filename and excerpt in the same JSON schema across all rows costs 1,279 versus 1,083 tokens, affected by the number of missing answers.
+
+The warm test used only the 13 papers both completed. Five repeats after one warm-up re-extracted their 15 answers from already downloaded HTML and PDFs in the Mac agent's script, or read the existing extracted text offline through an initialized MCP server. Times are medians. The MCP used 4,000 response tokens in the final repeat at a 320-token per-call budget. This measures the benefit of pre-extraction. Reusing saved final answers directly would be cheaper for either system.
+
+### Where the additional 11 papers came from
+
+- Four publisher PDFs came from Springer, APS and IOP. A CVF paper, a repository PDF and an arXiv copy account for another three.
+- Three captions were present in the PMC XML outside the article body. The parser only searched for figures inside the body. A fourth paper had a valid supplementary PDF link in the XML outside the tags the manifest parser checks. These were confirmed in a separate inspection after the agents answered. They do not change the score.
+- The local agent used PMC HTML for 13 complete answers. Its advantage reflects the variety of routes and extraction methods available on the Mac. Campus subscriptions alone cannot explain the difference.
+- The two Chrome attempts in the MCP run encountered publisher verification challenges. Some upstream requests also timed out or failed. The test gives no off-campus result.
+
+The most direct improvements are to extract out-of-body figures and linked supplements, add publisher and repository PDF handling with edition tracking, and keep ordinary local tools available for remaining misses. Recheck on unseen papers before treating an improved implementation as a replacement for general retrieval.
+
+### Results by journal group
+
+| Group | Mac agent | Paper Access |
+|---|---:|---:|
+| Annual Reviews | 1/1 | 0/1 |
+| APS | 2/2 | 0/2 |
+| ASM | 1/2 | 1/2 |
+| BMC | 2/2 | 1/2 |
+| eLife | 1/1 | 1/1 |
+| Elsevier | 2/2 | 0/2 |
+| EMBO | 1/1 | 1/1 |
+| Frontiers | 1/1 | 1/1 |
+| IEEE | 1/2 | 0/2 |
+| IOP | 1/1 | 0/1 |
+| MDPI | 1/1 | 0/1 |
+| Nature family | 2/2 | 2/2 |
+| Oxford University Press | 1/2 | 1/2 |
+| PLOS | 1/1 | 1/1 |
+| PNAS | 1/2 | 1/2 |
+| Royal Society | 1/1 | 1/1 |
+| Science / AAAS | 1/2 | 1/2 |
+| Springer journals | 2/2 | 0/2 |
+| Wiley | 1/2 | 1/2 |

@@ -1,5 +1,7 @@
+from functools import partial
 from typing import Literal
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 
 from .library import Store
@@ -17,29 +19,34 @@ store = Store()
 
 
 @server.tool(structured_output=False)
-def get_paper(
+async def get_paper(
     doi: str,
     part: str = "overview",
     budget: int = 1200,
     offset: int = 0,
     route: Literal["auto", "offline", "open", "campus", "browser"] = "auto",
+    cursor: str = "",
 ) -> str:
-    """Get one DOI. Use overview, full_text, supplements, supplement N (PDF), a heading or Page N.
-    Budget is 256–16000 o200k tokens. Continue using next_offset. Local PDFs return page hits.
+    """Get one DOI. Use overview, full_text, a heading, Figure N, Extended Data Figure N, Page N,
+    find:<words> for in-paper search, supplements, supplement N or supplement:<filename> (PDF).
+    Budget is 256–16000 o200k tokens. Continue with next_cursor and the same part, without
+    offset; it pins edition and part and returns revision_changed if either changed.
+    retracted applies to the DOI on every edition. Local PDFs return page hits.
     Auto checks local copies first. Campus requests Nature HTML directly, open uses OpenAlex and PMC.
     Browser reads a rendered capture or returns browser_required. Use the paper-access skill
     to capture browser_url via T3 on a miss. Leave login to the user.
     """
-    return encode(get(store, doi, part, budget, offset, route))
+    call = partial(get, store, doi, part, budget, offset, route, cursor)
+    return encode(await anyio.to_thread.run_sync(call))
 
 
 @server.tool(structured_output=False)
-def review_papers(dois: list[str], online: bool = False) -> str:
+async def review_papers(dois: list[str], online: bool = False) -> str:
     """Triage up to 200 DOIs in one call. Returns compact availability rows without article text.
     Defaults to local. Online sends missing DOIs to OpenAlex and PMC, up to 10 DOIs per online call. Use targeted get_paper for evidence.
     Check title-only matches before relying on them. A cache miss does not establish a paywall.
     """
-    return encode(review(store, dois, online))
+    return encode(await anyio.to_thread.run_sync(partial(review, store, dois, online)))
 
 
 def main():

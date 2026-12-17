@@ -1,54 +1,58 @@
 """Validate a narrow rendered article snapshot before making it available to MCP."""
 
+import base64
+import binascii
 import hashlib
 import json
-import re
+import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from .documents import Document, normalize, substantial
+from .documents import (
+    Document,
+    clean,
+    figure_label,
+    normalize,
+    pdf_document,
+    pdftotext,
+    substantial,
+)
 from .library import Store
-from .routes import publisher
+from .publishers import LIMITS, SAFE_FILE, article_url, publisher, supplement_origin
 
-MAX_BYTES = 2_800_000
-HOSTS = {"www.science.org", "www.pnas.org", "www.nature.com"}
+RENDERED = ("nature", "pnas", "science")
 
 
 def target(identifier):
+    """DOI, article URL and capture mode. Unsupported publishers use the article PDF."""
     doi = normalize(identifier)
-    url = publisher(doi)
-    if urlsplit(url).hostname not in HOSTS:
-        raise ValueError("Unsupported publisher for browser capture")
-    return doi, url
+    found = publisher(doi)
+    mode = "html" if found and found[0] in RENDERED else "pdf"
+    return doi, article_url(doi), mode
+
+
+def same_article(doi, link):
+    """The article URL or a canonical publisher redirect (/doi/full/, /doi/abs/)."""
+    expected = article_url(doi)
+    variants = {expected}
+    if "/doi/" in expected:
+        variants |= {
+            expected.replace("/doi/", f"/doi/{k}/", 1) for k in ("full", "abs")
+        }
+    return isinstance(link, str) and link.lower() in {v.lower() for v in variants}
 
 
 def supplement(doi, link):
-    if not isinstance(link, str) or len(link) > 1024 or not link.isascii():
+    """A manifest record for a publisher supplement link, or None if unsafe."""
+    origin = supplement_origin(doi, link)
+    if origin not in ("nature", "browser"):
         return None
-    u = urlsplit(link)
-    path = unquote(u.path)
-    if (
-        u.scheme != "https"
-        or u.query
-        or u.fragment
-        or ".." in path
-        or not re.fullmatch(r"/[A-Za-z0-9._:/()+-]+", path)
-        or not re.fullmatch(r"[A-Za-z0-9_.()+-]+", path.rsplit("/", 1)[-1])
-    ):
-        return None
-    host = urlsplit(publisher(doi)).hostname
-    if host == "www.nature.com":
-        if u.netloc not in {
-            "static-content.springer.com",
-            "media.springernature.com",
-        } or not path.lower().startswith("/esm/art:" + doi + "/"):
-            return None
-    elif u.netloc != host or not path.lower().startswith(
-        "/doi/suppl/" + doi + "/suppl_file/"
-    ):
-        return None
-    return {"file": path.rsplit("/", 1)[1], "url": link}
+    return {
+        "file": urlsplit(link).path.rsplit("/", 1)[1],
+        "url": link,
+        "supp_source": origin,
+    }
 
 
 def pairs(items):
@@ -66,15 +70,17 @@ def pairs(items):
 
 
 def parse(identifier, raw, digest):
-    doi, url = target(identifier)
-    if len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+    doi, url, mode = target(identifier)
+    if mode != "html":
+        raise ValueError("Unsupported publisher for rendered capture")
+    if len(raw) > LIMITS["capture"] or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Incomplete browser capture")
     data = json.loads(raw)
     if (
         not isinstance(data, dict)
         or not isinstance(data.get("doi"), str)
         or normalize(data["doi"]) != doi
-        or data.get("url") != url
+        or not same_article(doi, data.get("url"))
     ):
         raise ValueError("Publisher or DOI mismatch")
     title = data.get("title")
@@ -82,16 +88,10 @@ def parse(identifier, raw, digest):
         raise ValueError("Missing article title")
     body = pairs(data.get("sections"))
     figures = pairs(data.get("figures"))
-    if (
-        not substantial(body)
-        or not any(
-            k.lower() in ("introduction", "main", "results", "methods", "discussion")
-            for k, _ in body
-        )
-        or any(k.lower() in ("abstract", "significance", "references") for k, _ in body)
-    ):
+    # Abstracts stay readable, but only prose outside them shows an article body.
+    if not substantial(body):
         raise ValueError("No substantial article body")
-    if not all(re.fullmatch(r"Figure \d+", k) for k, _ in figures):
+    if not all(figure_label(k, whole=True) == k for k, _ in figures):
         raise ValueError("Invalid figure label")
     links = data.get("supplements")
     if not isinstance(links, list) or len(links) > 500:
@@ -111,14 +111,11 @@ def parse(identifier, raw, digest):
     )
 
 
-def ingest(store, identifier, raw, digest):
-    doc = parse(identifier, raw, digest)
-    # Keep browser text as a separate edition. A failed capture leaves all existing copies intact.
-    store.save(doc, browser=True)
+def receipt(doc):
     return {
         "status": "captured",
         "doi": doc.doi,
-        "revision": doc.text_sha256[:12],
+        "revision": doc.revision[:16],
         "sections": len(doc.sections),
         "supplements": len(doc.supplements),
         "access": doc.access,
@@ -126,38 +123,139 @@ def ingest(store, identifier, raw, digest):
     }
 
 
-def import_download(store, doi, number, path, download_url):
-    """Bind a completed browser download to one exact DOI and indexed filename."""
-    from .service import read_supplement
+def ingest(store, identifier, raw, digest):
+    doc = parse(identifier, raw, digest)
+    # Keep browser text as a separate edition. A failed capture leaves all existing copies intact.
+    with store.lock(doc.doi):
+        store.save(doc)
+    return receipt(doc)
 
-    doc = store.cached(doi, browser=True)
-    if not doc or not 1 <= number <= len(doc.supplements):
+
+def import_download(store, doi, name, path, download_url):
+    """Bind a completed browser download to one exact DOI and approved filename."""
+    with store.lock(doi):
+        return _import_download(store, doi, name, path, download_url)
+
+
+def _import_download(store, doi, name, path, download_url):
+    from .service import read_supplement, supplement_cache, supplement_revision
+
+    doc = store.cached(doi, "browser")
+    item = (
+        next((s for s in doc.supplements if s.get("file") == name), None)
+        if doc
+        else None
+    )
+    if not item or not SAFE_FILE.fullmatch(name):
         raise ValueError("Unknown browser supplement")
-    item = doc.supplements[number - 1]
-    name = item["file"]
     u = urlsplit(download_url)
     args = parse_qs(u.query)
-    if download_url != item["url"] and not (
+    direct = download_url.lower() == item["url"].lower() and download_url.endswith(
+        "/" + name
+    )
+    if not direct and not (
         u.scheme == "https"
-        and u.netloc == urlsplit(publisher(doi)).netloc
+        and u.netloc == urlsplit(article_url(doi)).netloc
         and u.path == "/action/downloadSupplement"
-        and args.get("doi") == [doi]
+        and [d.lower() for d in args.get("doi", [])] == [doi]
         and args.get("file") == [name]
     ):
         raise ValueError("Download does not match supplement")
-    if (
-        not name.lower().endswith(".pdf")
-        or not path.is_file()
-        or path.stat().st_size > 16_000_000
-    ):
+    if not name.lower().endswith(".pdf") or not path.is_file():
         raise ValueError("Expected a PDF under 16 MB")
-    pages = read_supplement(
+    if path.stat().st_size > LIMITS["supplement_pdf"]:
+        # New bytes that cannot be read make an older extraction of this file stale.
+        supplement_cache(store, doi, item["url"]).unlink(missing_ok=True)
+        return {"status": "too_large", "file": name}
+    record, problem = read_supplement(
         store, doi, item, {}, "offline", browser_pdf=path.read_bytes()
     )
+    if not record:
+        return {"status": problem or "no_text", "file": name}
     return {
-        "status": "supplement_text" if pages else "no_text",
-        "pages_with_text": len(pages or []),
+        "status": "supplement_text",
+        "file": name,
+        "pages_with_text": len(record["pages"]),
+        "supplement_revision": supplement_revision(
+            doi, doc.revision[:16], record, name
+        ),
     }
+
+
+def import_article_pdf(store, identifier, path, url, title=""):
+    """Store a browser-downloaded article PDF that identifies this DOI on its opening pages.
+
+    The DOI must be printed there, together with the indexed or page title when one is
+    known. A PDF whose first page prints another DOI is rejected.
+    """
+    doi = normalize(identifier)
+    u = urlsplit(url) if isinstance(url, str) else None
+    if (
+        not u
+        or u.scheme != "https"
+        or not u.hostname
+        or u.username
+        or u.password
+        or len(url) > 1024
+    ):
+        raise ValueError("Expected the https URL the browser downloaded")
+    if not isinstance(title, str) or len(title) > 700:
+        raise ValueError("Invalid title")
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size > LIMITS["open_pdf"]:
+        raise ValueError("Expected a PDF under 40 MB")
+    raw = path.read_bytes()
+    if b"%PDF-" not in raw[:1024]:
+        raise ValueError("Not a PDF")
+    row = store.library().get(doi)
+    indexed = row.get("title", "") if isinstance(row, dict) else ""
+    titles = [t for t in dict.fromkeys((clean(title), clean(indexed))) if t] or [""]
+    pages = pdftotext(raw)
+    preprint = doi.startswith(("10.1101/", "10.64898/"))
+    doc = None
+    for wanted in titles:
+        doc = pdf_document(
+            doi,
+            wanted,
+            pages,
+            source="browser PDF: " + u.hostname.lower(),
+            version="preprint" if preprint else "browser PDF",
+        )
+        if doc and "DOI" in doc.identity:
+            break
+        doc = None
+    if not doc:
+        raise ValueError(
+            "The PDF does not show this DOI and title with substantial text"
+        )
+    with store.lock(doi):
+        existing = store.cached(doi, "browser")
+        if existing and not existing.source.startswith("browser PDF"):
+            raise ValueError("A rendered capture exists. It is kept.")
+        store.save(doc)
+    return receipt(doc)
+
+
+def receive(store, doi, digest, encoding):
+    # The T3 tool transport supplies a pseudo-terminal. Disable echo before
+    # accepting text and keep article content out of argv and stdout.
+    if sys.stdin.isatty():
+        import signal
+        import tty
+
+        tty.setraw(sys.stdin.fileno())
+        signal.alarm(60)
+        print("READY", flush=True)
+    limit = (
+        LIMITS["capture"] * 4 // 3 + 8 if encoding == "base64" else LIMITS["capture"]
+    )
+    line = sys.stdin.buffer.readline(limit + 2).rstrip(b"\r\n")
+    if encoding == "base64":
+        try:
+            line = base64.b64decode(line, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("Invalid base64 capture") from None
+    return ingest(store, doi, line, digest)
 
 
 def main():
@@ -166,43 +264,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("doi")
     parser.add_argument("--digest")
-    parser.add_argument("--pdf", nargs=3, metavar=("NUMBER", "PATH", "URL"))
+    parser.add_argument("--encoding", choices=["utf8", "base64"], default="utf8")
+    parser.add_argument("--pdf", nargs=3, metavar=("FILE", "PATH", "URL"))
+    parser.add_argument("--article-pdf", nargs=2, metavar=("PATH", "URL"))
+    parser.add_argument("--title", default="", help="Article title shown by the page")
     parser.add_argument("--home", type=Path)
     args = parser.parse_args()
     try:
-        doi, url = target(args.doi)
-        if args.pdf:
-            n, path, download_url = args.pdf
-            print(
-                json.dumps(
-                    import_download(
-                        Store(args.home), doi, int(n), Path(path), download_url
-                    )
-                )
+        doi, url, mode = target(args.doi)
+        if args.article_pdf:
+            result = import_article_pdf(
+                Store(args.home), doi, *args.article_pdf, title=args.title
             )
-            return
-        if not args.digest:
-            print(
-                json.dumps(
-                    {
-                        "url": url,
-                        "script": Path(__file__).with_name("extract.js").read_text(),
-                    }
-                )
+        elif args.pdf:
+            name, path, download_url = args.pdf
+            result = import_download(
+                Store(args.home), doi, name, Path(path), download_url
             )
-            return
-        # The T3 tool transport supplies a pseudo-terminal. Disable echo before
-        # accepting text and keep article content out of argv and stdout.
-        if sys.stdin.isatty():
-            import signal
-            import tty
-
-            tty.setraw(sys.stdin.fileno())
-            signal.alarm(25)
-            print("READY", flush=True)
-        raw = sys.stdin.buffer.readline(MAX_BYTES + 2).removesuffix(b"\n")
-        print(json.dumps(ingest(Store(args.home), doi, raw, args.digest)), flush=True)
-    except (ValueError, OSError) as error:
+        elif args.digest:
+            result = receive(Store(args.home), doi, args.digest, args.encoding)
+        else:
+            script = Path(__file__).with_name("extract.js").read_text()
+            result = {"url": url, "doi": doi, "mode": mode, "script": script}
+        print(json.dumps(result), flush=True)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.error(str(error))
 
 

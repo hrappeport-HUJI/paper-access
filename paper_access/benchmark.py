@@ -6,14 +6,16 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from .library import Store, index_library, safe_write
-from .service import count, encode, read_supplement, review, tokenizer
+from . import tokens
+from .library import SLOTS, Store, index_library, safe_write
+from .service import count, encode, read_supplement, review
 
 
 def run(index):
-    tokenizer()
+    Store()  # Keep the tokenizer vocabulary in the user's cache, not the temporary one.
     with TemporaryDirectory() as tmp:
         store = Store(tmp)
+        tokens.prepare(download=False)
         safe_write(store.index_path, index)
         identifiers = list(index)
         cold = review(store, identifiers)
@@ -26,7 +28,7 @@ def run(index):
         # Count extracted article payload separately. Never send it to a model.
         total = 0
         for doi in index:
-            doc = store.cached(doi)
+            doc = next(filter(None, (store.cached(doi, s) for s in SLOTS)), None)
             if doc:
                 total += sum(
                     count(heading + "\n" + text) for heading, text in doc.sections
@@ -39,7 +41,7 @@ def run(index):
                 supplements += 1
                 if item["file"].lower().endswith(".pdf"):
                     pdfs += 1
-                    if read_supplement(store, doi, item, row, "offline"):
+                    if read_supplement(store, doi, item, row, "offline")[0]:
                         readable += 1
                         found = True
             records += int(found)
@@ -51,7 +53,7 @@ def run(index):
             "cold_ms": cold["ms"],
             "warm_ms": warm,
             "warm_median_ms": median(warm),
-            "tokenizer": "o200k_base",
+            "tokenizer": tokens.name(),
             "review_tokens": count(encode(cold)),
             "article_text_tokens": total,
             "records_with_supplements": cold["with_supplements"],
@@ -66,4 +68,5 @@ def run(index):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("index", type=Path)
-    print(encode(run(index_library(parser.parse_args().index))))
+    index, report = index_library(parser.parse_args().index)
+    print(encode({**run(index), "index_skipped": report["skipped"]}))

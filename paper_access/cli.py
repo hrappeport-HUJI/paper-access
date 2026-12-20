@@ -40,12 +40,17 @@ def doctor(store):
     ]
     missing = sum(not Path(p).is_file() for p in papers)
     checks["index"] = {
-        "ok": bool(rows) and not (papers and missing == len(papers)),
+        "ok": not (papers and missing == len(papers)),
+        "configured": bool(rows),
         "entries": len(rows),
         "main_pdfs": len(papers),
         "missing_pdfs": missing,
     }
-    if missing:
+    if not rows:
+        checks["index"]["hint"] = (
+            "Optional: run `paper-access index /path/to/INDEX.md` to map a local PDF folder"
+        )
+    elif missing:
         checks["index"]["hint"] = (
             "Indexed PDFs are missing: reindex after moving the library"
         )

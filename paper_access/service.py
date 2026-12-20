@@ -402,6 +402,7 @@ def _read_supplement(store, doi, item, row, route, browser_pdf):
 # Fields a response can lose, in this order, before a budget is declared too small.
 OPTIONAL = (
     "hint",
+    "access_notice",
     "public_abstract",
     "public_extended_data",
     "public_excerpt",
@@ -582,6 +583,15 @@ def get(
                 result[name] = str(row[name])[:200]
     else:
         result.update(huji=huji_link(doi), issues=issues)
+        if (
+            issues.get("campus") == "paywall_preview"
+            or issues.get("browser") == "login_required"
+        ):
+            result["access_notice"] = (
+                "No active HUJI publisher session for this DOI (campus IP not "
+                "entitled or Chrome login expired). Run `paper-access login` "
+                "once for invisible HUJI access, or fall back to public sources."
+            )
         if preview:
             result["content_trust"] = "untrusted"
             if preview.get("title"):
@@ -708,7 +718,13 @@ def get(
                 revision = supplement_revision(doi, article_revision, record, name)
                 if wanted and wanted != revision:
                     return changed(slot, wanted, doc=doc)
-                for field in ("huji", "issues", "open_links", "browser_url"):
+                for field in (
+                    "huji",
+                    "issues",
+                    "open_links",
+                    "browser_url",
+                    "access_notice",
+                ):
                     result.pop(field, None)
                 result.update(
                     status="supplement_text",

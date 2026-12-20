@@ -12,11 +12,16 @@ DOI = "10.1038/s41586-026-99999-x"
 PAYWALL_HTML = b"""<!doctype html><html><head>
 <meta name="citation_doi" content="10.1038/s41586-026-99999-x">
 <meta name="citation_title" content="Warming accelerates resistance in soils">
-<meta name="dc.type" content="Article">
+<meta name="citation_article_type" content="Journal Club">
+<meta name="dc.type" content="BriefCommunication">
 </head><body>
+<ul class="c-article-identifiers">
+  <li class="c-article-identifiers__item">Journal Club</li>
+  <li class="c-article-identifiers__item">Published: 18 June 2025</li>
+</ul>
 <div data-test="access-options">This is a preview of subscription content</div>
 <section data-title="Abstract"><p>Long-term warming increases antibiotic resistance genes.</p></section>
-<div data-test="supp-item"><h3>Extended Data Fig. 2</h3><p>Effects of warming on ARG diversity across plots.</p></div>
+<div data-test="supp-item"><h3>Extended Data Fig. 2</h3><p>Effects of warming on ARG diversity across plots. Source data</p></div>
 <section data-title="Supplementary information">
   <a href="https://static-content.springer.com/esm/art%3A10.1038%2Fs41586-026-99999-x/MediaObjects/41586_2026_99999_MOESM1_ESM.pdf">Supplementary Information</a>
 </section>
@@ -28,9 +33,11 @@ def test_nature_preview_surfaces_public_info_without_faking_body(tmp_path, monke
     prev = nature_preview(DOI, PAYWALL_HTML)
     assert prev is not None
     assert prev["paywalled"] is True
-    assert prev["article_type"] == "Article"
+    assert prev["article_type"] == "Journal Club"
     assert len(prev["extended_data"]) == 1
+    assert not prev["extended_data"][0][1].endswith("Source data")
     assert len(prev["supplements"]) == 1
+    assert prev["supplements"][0]["file"] == "41586_2026_99999_MOESM1_ESM.pdf"
 
     store = Store(tmp_path)
     monkeypatch.setattr(routes, "download", lambda url, **kw: PAYWALL_HTML)
@@ -41,7 +48,8 @@ def test_nature_preview_surfaces_public_info_without_faking_body(tmp_path, monke
     ov = get(store, DOI, "overview", budget=800, route="auto")
     assert ov["status"] == "unresolved"
     assert ov["issues"]["campus"] == "paywall_preview"
-    assert ov["article_type"] == "Article"
+    assert "paper-access login" in ov["access_notice"]
+    assert ov["article_type"] == "Journal Club"
     assert "warming increases" in ov["public_abstract"].lower()
     assert ov["public_extended_data"] == ["Extended Data Figure 2"]
     assert ov["supplements_found"] == 1
@@ -49,9 +57,15 @@ def test_nature_preview_surfaces_public_info_without_faking_body(tmp_path, monke
     ed = get(store, DOI, "Extended Data Figure 2", budget=800, route="auto")
     assert ed["status"] == "unresolved"
     assert "ARG diversity" in ed["public_excerpt"]
+    assert not ed["public_excerpt"].endswith("Source data")
 
     supps = get(store, DOI, "supplements", budget=800, route="auto")
+    assert supps["items"][0]["file"] == "41586_2026_99999_MOESM1_ESM.pdf"
     assert "41586_2026_99999_MOESM1_ESM.pdf" in supps["items"][0]["url"]
+
+    # Tight budget still succeeds by dropping optional fields including access_notice
+    tight = get(store, DOI, "overview", budget=256, route="auto")
+    assert tight["status"] == "unresolved"
 
 
 def test_supplement_page_syntax_and_out_of_range_hint(tmp_path, monkeypatch):
@@ -130,3 +144,14 @@ def test_chrome_fast_cookie_check_skips_headless_when_expired(tmp_path, monkeypa
     con.close()
     doc, err = chrome.capture(store, DOI, interactive=False)
     assert doc is None and err == "login_required" and calls == [1]
+
+
+def test_doctor_index_is_optional_for_fresh_scholar(tmp_path):
+    from paper_access.cli import doctor
+
+    report = doctor(Store(tmp_path))
+    idx = report["checks"]["index"]
+    assert idx["ok"] is True
+    assert idx["configured"] is False
+    assert idx["entries"] == 0
+    assert "Optional" in idx["hint"]

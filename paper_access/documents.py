@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from bs4 import BeautifulSoup
 from defusedxml.ElementTree import fromstring
 
-from .publishers import LIMITS, supplement_origin
+from .publishers import LIMITS, file_name, supplement_origin
 
 # Bump when extraction output changes so local cache entries are rebuilt.
 PARSER = 2
@@ -202,6 +202,31 @@ def figure_mentions(text):
     return {name for m in FLOAT.finditer(text) for name in _float_names(m)}
 
 
+def _clean_caption(text):
+    text = text.replace("Full size image", "")
+    text = re.sub(r"(?:\s+Source data)+\s*$", "", text, flags=re.IGNORECASE)
+    return clean(text)
+
+
+def _nature_supplements(doi, soup):
+    supplements = {}
+    for node in soup.select("section[data-title]"):
+        if node["data-title"].lower() in (
+            "supplementary information",
+            "supplementary material",
+        ):
+            for a in node.select("a[href]"):
+                if supplement_origin(doi, a["href"]) == "nature":
+                    rec = {
+                        "label": clean(a.get_text(" ", strip=True))[:150],
+                        "url": a["href"],
+                    }
+                    if name := file_name(rec):
+                        rec["file"] = name
+                    supplements[a["href"]] = rec
+    return list(supplements.values())
+
+
 def nature(doi, data):
     s = BeautifulSoup(data, "lxml")
     tag = s.select_one('meta[name="citation_doi"]')
@@ -210,16 +235,9 @@ def nature(doi, data):
         return None
     if "preview of subscription content" in s.get_text(" ", strip=True).lower():
         return None
-    sections, supplements = [], {}
+    sections = []
     for node in s.select("section[data-title]"):
         label = node["data-title"]
-        if label.lower() in ("supplementary information", "supplementary material"):
-            for a in node.select("a[href]"):
-                if supplement_origin(doi, a["href"]) == "nature":
-                    supplements[a["href"]] = {
-                        "label": clean(a.get_text(" ", strip=True))[:150],
-                        "url": a["href"],
-                    }
         if label.lower() in {
             "references",
             "acknowledgements",
@@ -227,6 +245,7 @@ def nature(doi, data):
             "ethics declarations",
             "additional information",
             "supplementary information",
+            "supplementary material",
             "rights and permissions",
             "about this article",
             "inline recommendations",
@@ -250,16 +269,13 @@ def nature(doi, data):
         label = figure_label(cap.get_text(" ", strip=True)) if cap else None
         if label and label not in seen:
             seen.add(label)
-            caption = clean(fig.get_text(" ", strip=True)).replace(
-                "Full size image", ""
-            )
-            sections.append([label, clean(caption)])
+            sections.append([label, _clean_caption(fig.get_text(" ", strip=True))])
     for item in s.select('[data-test="supp-item"]'):
         head = item.select_one("h3")
         label = figure_label(head.get_text(" ", strip=True)) if head else None
         if label and label.startswith("Extended Data") and label not in seen:
             seen.add(label)
-            sections.append([label, clean(item.get_text(" ", strip=True))])
+            sections.append([label, _clean_caption(item.get_text(" ", strip=True))])
     granted = bool(
         re.search(
             r"full access to this article via (?:the )?Hebrew University",
@@ -273,7 +289,7 @@ def nature(doi, data):
         "nature",
         "published",
         sections,
-        list(supplements.values()),
+        _nature_supplements(doi, s),
         "HUJI" if granted else "publisher",
     )
 
@@ -287,11 +303,17 @@ def nature_preview(doi, data):
     title = s.select_one('meta[name="citation_title"]')
     if not tag or not title or tag.get("content", "").lower() != doi:
         return None
-    art_type = None
-    if tmeta := s.select_one('meta[name="dc.type"]'):
+    art_type = ""
+    if tmeta := s.select_one('meta[name="citation_article_type"]'):
         art_type = clean(tmeta.get("content", ""))
-    if not art_type and (li := s.select_one("li.c-article-identifiers__item")):
-        art_type = clean(li.get_text(" ", strip=True))
+    if not art_type:
+        for li in s.select("li.c-article-identifiers__item"):
+            label_text = clean(li.get_text(" ", strip=True))
+            if label_text and not label_text.lower().startswith("published:"):
+                art_type = label_text
+                break
+    if not art_type and (tmeta := s.select_one('meta[name="dc.type"]')):
+        art_type = clean(tmeta.get("content", ""))
     paywalled = "preview of subscription content" in s.get_text(
         " ", strip=True
     ).lower() or bool(s.select_one('[data-test="access-options"]'))
@@ -306,26 +328,14 @@ def nature_preview(doi, data):
         label = figure_label(head.get_text(" ", strip=True)) if head else None
         if label and label.startswith("Extended Data") and label not in seen:
             seen.add(label)
-            extended.append([label, clean(item.get_text(" ", strip=True))])
-    supplements = {}
-    for node in s.select("section[data-title]"):
-        if node["data-title"].lower() in (
-            "supplementary information",
-            "supplementary material",
-        ):
-            for a in node.select("a[href]"):
-                if supplement_origin(doi, a["href"]) == "nature":
-                    supplements[a["href"]] = {
-                        "label": clean(a.get_text(" ", strip=True))[:150],
-                        "url": a["href"],
-                    }
+            extended.append([label, _clean_caption(item.get_text(" ", strip=True))])
     return {
         "title": clean(title["content"])[:240],
-        "article_type": art_type or "",
+        "article_type": art_type,
         "paywalled": paywalled,
         "abstract": abstract,
         "extended_data": extended,
-        "supplements": list(supplements.values()),
+        "supplements": _nature_supplements(doi, s),
     }
 
 

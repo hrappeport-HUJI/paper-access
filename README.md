@@ -1,24 +1,84 @@
 # paper-access
 
-A local CLI and stdio MCP server for reading specific papers and checking many DOIs cheaply. Keep your agent’s native discovery tools. Use this when a claim needs the article body, a figure caption or a supplementary PDF.
+A local CLI and stdio MCP server for reading specific papers and checking many DOIs cheaply — strictly additive alongside your agent's native `web_search`, `web_fetch`, and browser tools. Use it when a claim needs verified article text, a figure/Extended Data caption, or a supplementary PDF.
 
-## Start
+## Quick start for HUJI scholars (or point your agent here)
 
-Use Python 3.12+, uv and Poppler's pdftotext on PATH. On macOS, Homebrew supplies Poppler. From this directory run
+> **Using an AI coding agent?** Point Claude Code, Codex, T3 Code, or Cursor at `https://github.com/hrappeport-HUJI/paper-access` and ask it to install `paper-access`, wire up the MCP server + skill, and run `doctor` following the steps below.
+
+**Prerequisites:** Python 3.12+, [`uv`](https://docs.astral.sh/uv/), Poppler's `pdftotext` (`brew install poppler` on macOS, `sudo apt install poppler-utils` on Debian/Ubuntu), and Google Chrome (optional — used directly via system Chrome for off-campus/Wi-Fi HUJI login, so no `playwright install` download is needed).
+
+### 1. Clone and install
 
 ```sh
+git clone https://github.com/hrappeport-HUJI/paper-access.git
+cd paper-access
 uv sync --locked
+```
+
+### 2. Warm HUJI access and verify
+
+- **Wired HUJI campus Ethernet:** Nature-family HTML works directly with no sign-in.
+- **HUJI Wi-Fi or off campus:** run `.venv/bin/paper-access login` once to sign into HUJI OpenAthens inside an isolated Chrome profile (`~/.cache/paper-access/chrome-profile`, `0o700`, separate from your everyday Chrome). Subsequent `route="auto"` reads run invisibly in headless Chrome without stealing focus.
+
+Run one online fetch (this also caches the local `o200k_base` tokenizer vocabulary once) and check readiness:
+
+```sh
+.venv/bin/paper-access get 10.1038/s41586-020-2649-2 --part overview
+.venv/bin/paper-access doctor
+```
+
+`"ok": true` confirms everything is ready (indexing a local PDF folder and setting `ELSEVIER_API_KEY` are both optional).
+
+### 3. Connect MCP and the agent skill
+
+Replace `/ABS/PATH/TO/paper-access` with your clone directory. On Apple Silicon macOS, keep `/opt/homebrew/bin` on `PATH` so the MCP server finds `pdftotext`.
+
+- **Claude Code:**
+  ```sh
+  claude mcp add --scope user paper-access -- /ABS/PATH/TO/paper-access/.venv/bin/paper-access-mcp
+  ln -s /ABS/PATH/TO/paper-access/skills/paper-access ~/.claude/skills/paper-access
+  ```
+- **Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+  ```json
+  {
+    "mcpServers": {
+      "paper-access": {
+        "command": "/ABS/PATH/TO/paper-access/.venv/bin/paper-access-mcp",
+        "env": { "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" }
+      }
+    }
+  }
+  ```
+- **Codex** (`~/.codex/config.toml`):
+  ```toml
+  [mcp_servers.paper-access]
+  command = "/ABS/PATH/TO/paper-access/.venv/bin/paper-access-mcp"
+  env = { PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" }
+  ```
+  and symlink the skill: `ln -s /ABS/PATH/TO/paper-access/skills/paper-access ~/.codex/skills/paper-access`
+- **Other MCP hosts (T3 Code, Cursor, etc.):** register `/ABS/PATH/TO/paper-access/.venv/bin/paper-access-mcp` as a stdio MCP server with Poppler on `PATH`, and add [skills/paper-access/SKILL.md](skills/paper-access/SKILL.md) to your skills directory.
+
+### Optional extras
+
+- **Elsevier / Cell Press XML on campus:** get a free personal API key at [dev.elsevier.com](https://dev.elsevier.com/) and export `ELSEVIER_API_KEY` (or add it to the MCP server's `env`).
+- **Local PDF library:** run `.venv/bin/paper-access index /path/to/Literature/INDEX.md` to search your own PDFs and supplements first (instant, offline).
+- **Other institutions:** set `PAPER_ACCESS_REDIRECTOR` to your institution's OpenAthens or EZproxy prefix (defaults to HUJI OpenAthens: `https://go.openathens.net/redirector/huji.ac.il?url=`).
+
+## CLI examples
+
+```sh
 .venv/bin/paper-access --help
 .venv/bin/paper-access get "$DOI" --part overview
 .venv/bin/paper-access get "$DOI" --part Methods --budget 600
 .venv/bin/paper-access get "$DOI" --part supplements
-.venv/bin/paper-access get "$DOI" --part "supplement 1"
-.venv/bin/paper-access get "$DOI" --part "supplement:41586_2020_1234_MOESM1_ESM.pdf"
+.venv/bin/paper-access get "$DOI" --part "supplement 1 page 2"
+.venv/bin/paper-access get "$DOI" --part "supplement:41586_2020_1234_MOESM1_ESM.pdf page 1"
 .venv/bin/paper-access get "$DOI" --part "find:persister fraction"
 .venv/bin/paper-access doctor
 ```
 
-Supply a bare DOI or doi.org URL. For MCP use the absolute path of `.venv/bin/paper-access-mcp` as the local command and include the Poppler directory on its PATH. The same two tools work without a Zotero process or key. See [agent guidance](skills/paper-access/SKILL.md).
+Supply a bare DOI or `doi.org` URL. No Zotero process or key is required. See [agent guidance](skills/paper-access/SKILL.md).
 
 ### Review many papers
 
@@ -32,7 +92,7 @@ Supply a bare DOI or doi.org URL. For MCP use the absolute path of `.venv/bin/pa
 Indexing is optional. It reads a Markdown table with Folder, Title, Authors, Journal, Year, DOI link and Files, beside a Papers directory with a subfolder per entry. Escape a pipe inside a cell as `\|`. Files are listed by original name in backticks. Mark rows containing only supplements with "supplement only". Malformed rows are skipped and reported by line number; duplicate DOIs are merged. Reindex after adding files. An unmatched DOI can still use online routes. `doctor` checks pdftotext, cache permissions, the index and the tokenizer without network access.
 
 - **review_papers(dois, online=False)** deduplicates up to 200 DOIs and returns one compact row per unique work. Offline is the default. Online checks missing DOIs through OpenAlex, NLM PMC, Europe PMC and bioRxiv in batches of up to 10. This mode never crawls journal sites. A failing DOI gets an error row; invalid input is counted. Retracted works are listed separately.
-- **get_paper(doi, part, budget, offset, route, cursor)** returns a JSON text block. Use overview, a heading, Figure N, Extended Data Figure N or Supplementary Figure N for captions, Page N, full_text, `find:<words>` for the best ±250-character snippets with their section or page, supplements, supplement N, or `supplement:<filename>` for one exact filename (up to 200 characters) that never shifts when the list changes. When a remote and a local record share that filename the response is `ambiguous_supplement` with numbered `candidates`; request one as supplement N. Parts are case-insensitive except the filename. A numbered figure or table is matched exactly: Figure 1 never returns Figure 10. Continue with next_cursor and the same part. The cursor pins the edition, its revision and the normalized part; a changed edition or a different part (Methods → Results, find:alpha → find:beta) returns revision_changed rather than other text. A `find:` part is bound to its lower-cased words, exactly what the search uses, so a find:ß cursor never continues find:ss. Pass either a cursor or an offset, never both. A supplements list carries `manifest_revision`, which covers the DOI and the article edition, so two DOIs with identical files never share a cursor; a supplement's `supplement_revision` covers the DOI, the article edition, its source, filename and bytes. Responses with extracted text, titles or headings carry `content_trust: "untrusted"`. A retraction reported by OpenAlex or PMC is remembered for the DOI and flagged with `retracted` and `retraction_source` on every edition, on unresolved responses (including a retraction first seen by the OpenAlex lookup behind `open_links`) and on revision_changed. `truncated` (or `supplement_truncated`) marks text cut at the 4 MB extraction cap. A budget of 256–16,000 o200k_base tokens applies to every encoded response, revision_changed and ambiguous_supplement included, excluding the host's tool envelope; optional metadata is dropped and long titles are shortened to fit, and a response that still cannot fit is an `Increase budget` error, never an oversized answer. Offline reads never wait for a tokenizer download in progress. Online routes may download the tokenizer vocabulary once into the cache; a failed download is retried after five minutes. The encoder is built from the verified local file, so tiktoken never fetches anything itself. Until then, and always on the offline route without the file, counts use a proven upper bound on o200k_base, so a budget is never exceeded.
+- **get_paper(doi, part, budget, offset, route, cursor)** returns a JSON text block. Use overview, a heading, Figure N, Extended Data Figure N or Supplementary Figure N for captions, Page N, full_text, `find:<words>` for the best ±250-character snippets with their section or page, supplements, `supplement N`, `supplement N page P`, `supplement:<filename>`, or `supplement:<filename> page P` for one exact filename (up to 200 characters) that never shifts when the list changes. When a remote and a local record share that filename the response is `ambiguous_supplement` with numbered `candidates`; request one as supplement N. Parts are case-insensitive except the filename. A numbered figure or table is matched exactly: Figure 1 never returns Figure 10. Continue with next_cursor and the same part. The cursor pins the edition, its revision and the normalized part; a changed edition or a different part (Methods → Results, find:alpha → find:beta) returns revision_changed rather than other text. A `find:` part is bound to its lower-cased words, exactly what the search uses, so a find:ß cursor never continues find:ss. Pass either a cursor or an offset, never both. A supplements list carries `manifest_revision`, which covers the DOI and the article edition, so two DOIs with identical files never share a cursor; a supplement's `supplement_revision` covers the DOI, the article edition, its source, filename and bytes. Responses with extracted text, titles or headings carry `content_trust: "untrusted"`. A retraction reported by OpenAlex or PMC is remembered for the DOI and flagged with `retracted` and `retraction_source` on every edition, on unresolved responses (including a retraction first seen by the OpenAlex lookup behind `open_links`) and on revision_changed. `truncated` (or `supplement_truncated`) marks text cut at the 4 MB extraction cap. A budget of 256–16,000 o200k_base tokens applies to every encoded response, revision_changed and ambiguous_supplement included, excluding the host's tool envelope; optional metadata is dropped and long titles are shortened to fit, and a response that still cannot fit is an `Increase budget` error, never an oversized answer. Offline reads never wait for a tokenizer download in progress. Online routes may download the tokenizer vocabulary once into the cache; a failed download is retried after five minutes. The encoder is built from the verified local file, so tiktoken never fetches anything itself. Until then, and always on the offline route without the file, counts use a proven upper bound on o200k_base, so a budget is never exceeded.
 
 **Breaking changes in this release.** Cursors have a fourth field (the part) and cursors from earlier releases are rejected: restart the part without one. `get --offset` together with `--cursor` is an error. The browser importer takes `--title` beside `--article-pdf`. Revisions now include the title, retraction source and truncation, so cached cursors restart once.
 

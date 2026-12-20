@@ -63,7 +63,7 @@ Replace `/ABS/PATH/TO/paper-access` with your clone directory. On Apple Silicon 
 ### Optional extras
 
 - **Elsevier / Cell Press XML on campus:** get a free personal API key at [dev.elsevier.com](https://dev.elsevier.com/) and export `ELSEVIER_API_KEY` (or add it to the MCP server's `env`).
-- **Local PDF library:** run `.venv/bin/paper-access index /path/to/Literature/INDEX.md` to search your own PDFs and supplements first (instant, offline).
+- **Local PDF library:** see [Local PDF library (optional)](#local-pdf-library-optional) below to index your own PDFs and supplements for instant offline lookup.
 - **Other institutions:** set `PAPER_ACCESS_REDIRECTOR` to your institution's OpenAthens or EZproxy prefix (defaults to HUJI OpenAthens: `https://go.openathens.net/redirector/huji.ac.il?url=`).
 
 ## CLI examples
@@ -81,16 +81,42 @@ Replace `/ABS/PATH/TO/paper-access` with your clone directory. On Apple Silicon 
 
 Supply a bare DOI or `doi.org` URL. No Zotero process or key is required. See [agent guidance](skills/paper-access/SKILL.md).
 
-### Review many papers
+### Local PDF library (optional)
+
+`paper-access` never scans your disk on its own. If you keep local PDFs and want instant offline lookup before hitting the network, put an `INDEX.md` next to a `Papers/` directory containing one subfolder per paper:
+
+```text
+Literature/
+├── INDEX.md
+└── Papers/
+    └── Smith2024_Example/
+        ├── paper.pdf
+        └── supplement_SI.pdf
+```
+
+`INDEX.md` uses a 7-column Markdown table with a Markdown `doi.org` link in column 6 and original filenames in backticks in column 7:
+
+```markdown
+| Folder | Title | Authors | Journal | Year | DOI | Files |
+|---|---|---|---|---|---|---|
+| Smith2024_Example | Example study | Smith et al. | Nature | 2024 | [10.1038/example](https://doi.org/10.1038/example) | `paper.pdf`, `supplement_SI.pdf` |
+```
+
+Then index it once:
 
 ```sh
 .venv/bin/paper-access index /path/to/Literature/INDEX.md
+```
+
+This writes the resolved DOI-to-file map into `~/.cache/paper-access/index.json`, which both the CLI and MCP server use automatically. Re-run `paper-access index` after adding or moving files (and run `.venv/bin/paper-access doctor` to confirm no indexed PDFs are missing). Escape a pipe inside a cell as `\|`, and mark rows containing only supplements with `supplement only`. Malformed rows are skipped and reported by line number; duplicate DOIs are merged. If you have an existing folder of PDFs without an `INDEX.md`, you can ask your agent to generate one in this format. If you skip indexing altogether, `paper-access` works normally via OA repositories and HUJI publishers.
+
+### Review many papers
+
+```sh
 .venv/bin/paper-access review --library
 .venv/bin/paper-access review < dois.txt
 .venv/bin/paper-access review --online < short-list.txt
 ```
-
-Indexing is optional. It reads a Markdown table with Folder, Title, Authors, Journal, Year, DOI link and Files, beside a Papers directory with a subfolder per entry. Escape a pipe inside a cell as `\|`. Files are listed by original name in backticks. Mark rows containing only supplements with "supplement only". Malformed rows are skipped and reported by line number; duplicate DOIs are merged. Reindex after adding files. An unmatched DOI can still use online routes. `doctor` checks pdftotext, cache permissions, the index and the tokenizer without network access.
 
 - **review_papers(dois, online=False)** deduplicates up to 200 DOIs and returns one compact row per unique work. Offline is the default. Online checks missing DOIs through OpenAlex, NLM PMC, Europe PMC and bioRxiv in batches of up to 10. This mode never crawls journal sites. A failing DOI gets an error row; invalid input is counted. Retracted works are listed separately.
 - **get_paper(doi, part, budget, offset, route, cursor)** returns a JSON text block. Use overview, a heading, Figure N, Extended Data Figure N or Supplementary Figure N for captions, Page N, full_text, `find:<words>` for the best ±250-character snippets with their section or page, supplements, `supplement N`, `supplement N page P`, `supplement:<filename>`, or `supplement:<filename> page P` for one exact filename (up to 200 characters) that never shifts when the list changes. When a remote and a local record share that filename the response is `ambiguous_supplement` with numbered `candidates`; request one as supplement N. Parts are case-insensitive except the filename. A numbered figure or table is matched exactly: Figure 1 never returns Figure 10. Continue with next_cursor and the same part. The cursor pins the edition, its revision and the normalized part; a changed edition or a different part (Methods → Results, find:alpha → find:beta) returns revision_changed rather than other text. A `find:` part is bound to its lower-cased words, exactly what the search uses, so a find:ß cursor never continues find:ss. Pass either a cursor or an offset, never both. A supplements list carries `manifest_revision`, which covers the DOI and the article edition, so two DOIs with identical files never share a cursor; a supplement's `supplement_revision` covers the DOI, the article edition, its source, filename and bytes. Responses with extracted text, titles or headings carry `content_trust: "untrusted"`. A retraction reported by OpenAlex or PMC is remembered for the DOI and flagged with `retracted` and `retraction_source` on every edition, on unresolved responses (including a retraction first seen by the OpenAlex lookup behind `open_links`) and on revision_changed. `truncated` (or `supplement_truncated`) marks text cut at the 4 MB extraction cap. A budget of 256–16,000 o200k_base tokens applies to every encoded response, revision_changed and ambiguous_supplement included, excluding the host's tool envelope; optional metadata is dropped and long titles are shortened to fit, and a response that still cannot fit is an `Increase budget` error, never an oversized answer. Offline reads never wait for a tokenizer download in progress. Online routes may download the tokenizer vocabulary once into the cache; a failed download is retried after five minutes. The encoder is built from the verified local file, so tiktoken never fetches anything itself. Until then, and always on the offline route without the file, counts use a proven upper bound on o200k_base, so a budget is never exceeded.

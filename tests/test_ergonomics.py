@@ -155,3 +155,78 @@ def test_doctor_index_is_optional_for_fresh_scholar(tmp_path):
     assert idx["configured"] is False
     assert idx["entries"] == 0
     assert "Optional" in idx["hint"]
+    assert report["checks"]["chrome"]["cdp_opt_in"] is False
+    assert report["checks"]["chrome"]["cdp_active"] is False
+
+
+def test_session_cookie_ttl_is_14_days():
+    assert chrome.SESSION_TTL_SECONDS == 14 * 24 * 3600
+
+
+def test_cdp_opt_in_discovery_loopback_validation_and_fallback(tmp_path, monkeypatch):
+    # Off by default
+    monkeypatch.delenv("PAPER_ACCESS_CHROME_CDP", raising=False)
+    assert chrome.cdp_enabled() is False
+    assert chrome.cdp_endpoint() is None
+
+    # Rejects non-loopback endpoints
+    monkeypatch.setenv("PAPER_ACCESS_CHROME_CDP", "http://192.168.1.5:9222")
+    monkeypatch.setattr(chrome, "_port_open", lambda host, port, timeout=0.3: True)
+    assert chrome.cdp_endpoint() is None
+
+    # Accepts explicit loopback URL when listening
+    monkeypatch.setenv("PAPER_ACCESS_CHROME_CDP", "http://127.0.0.1:9222")
+    assert chrome.cdp_endpoint() == "http://127.0.0.1:9222"
+
+    # Auto-discovers DevToolsActivePort when set to 1
+    fake_profile = tmp_path / "Google" / "Chrome"
+    fake_profile.mkdir(parents=True)
+    (fake_profile / "DevToolsActivePort").write_text(
+        "9222\n/devtools/browser/test-token\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("PAPER_ACCESS_CHROME_CDP", "1")
+    monkeypatch.setattr(chrome, "_chrome_user_data_dirs", lambda: [fake_profile])
+    assert chrome.cdp_endpoint() == "ws://127.0.0.1:9222/devtools/browser/test-token"
+
+    # Returns None when port is not listening (Chrome closed / debugging off)
+    monkeypatch.setattr(chrome, "_port_open", lambda host, port, timeout=0.3: False)
+    assert chrome.cdp_endpoint() is None
+
+    # When CDP is active and succeeds, isolated _run_once is not called (even with empty profile)
+    store = Store(tmp_path / "pa")
+    monkeypatch.setattr(chrome, "available", lambda: True)
+    monkeypatch.setattr(chrome, "_port_open", lambda host, port, timeout=0.3: True)
+    cdp_calls = []
+    iso_calls = []
+    fake_doc = Document(
+        DOI, "Warming", "browser: www.nature.com", "published", [["Abstract", "ok"]]
+    )
+    monkeypatch.setattr(
+        chrome,
+        "_run_cdp",
+        lambda s, ep, action, **kw: (cdp_calls.append(ep), (fake_doc, None))[1],
+    )
+    monkeypatch.setattr(
+        chrome,
+        "_run_once",
+        lambda *a, **kw: (iso_calls.append(1), (None, "login_required"))[1],
+    )
+    doc, err = chrome.capture(store, DOI, interactive=False)
+    assert doc is fake_doc and err is None
+    assert cdp_calls == ["ws://127.0.0.1:9222/devtools/browser/test-token"]
+    assert iso_calls == []
+
+    # When CDP returns None (e.g. not signed in in everyday Chrome), falls back cleanly
+    monkeypatch.setattr(
+        chrome,
+        "_run_cdp",
+        lambda s, ep, action, **kw: (
+            cdp_calls.append("miss"),
+            (None, "login_required"),
+        )[1],
+    )
+    doc, err = chrome.capture(store, DOI, interactive=False)
+    assert doc is None and err == "login_required"
+    assert (
+        iso_calls == []
+    )  # Empty isolated profile still fast-skips without launching Chrome

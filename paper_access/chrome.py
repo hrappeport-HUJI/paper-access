@@ -1,18 +1,23 @@
 """Minimal daemon-free Chrome acquisition via Playwright.
 
-Each call launches Chrome against an isolated persistent profile under
+By default each call launches Chrome against an isolated persistent profile under
 Store.root/chrome-profile (0o700), fetches the article or PDF, and closes Chrome cleanly.
 No background daemon, no PID files, no Dock icon left behind, and no contact with the
 user's everyday Chrome.
 
 Flow:
-1. Launch headless Chrome on the isolated profile (100% invisible when the institutional
-   session is warm). For Nature articles, try context.request.get() first (zero tabs).
-2. If a real login form or human challenge appears, close headless Chrome, reopen visibly
-   once at the institutional link so the user can sign in, capture the article, persist the
-   auth-domain session cookies inside Chrome's own profile store with an 8-hour expiry
-   (matching a typical IdP workday; never written to loose files or exposed to the model),
-   and close Chrome cleanly.
+1. Optional opt-in (`PAPER_ACCESS_CHROME_CDP=1`): if the user enabled Chrome's built-in
+   `chrome://inspect/#remote-debugging`, attach to their running everyday Chrome over
+   loopback CDP (zero-tab fetch for Nature; closes only the temporary tab it opens;
+   never closes Chrome or alters its cookies). Falls back to the isolated profile if
+   Chrome is closed or debugging is off.
+2. Isolated profile (default): launch headless Chrome (100% invisible when the
+   institutional session is warm). For Nature articles, try context.request.get() first
+   (zero tabs).
+3. If `route="browser"` is requested and a login form or challenge appears, reopen
+   visibly once at the institutional link so the user can sign in, capture the article,
+   persist session cookies inside Chrome's own encrypted profile (up to 14 days so PA
+   never expires cookies earlier than the institution's server), and close Chrome cleanly.
 """
 
 import base64
@@ -20,6 +25,7 @@ import hashlib
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -35,7 +41,7 @@ from .routes import huji_link
 
 SCRIPT = Path(__file__).with_name("extract.js")
 CHROME_MAC = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-SESSION_TTL_SECONDS = 8 * 3600
+SESSION_TTL_SECONDS = 14 * 24 * 3600
 LOGIN_HOST = re.compile(
     r"(?:^|\.)(?:openathens\.net|huji\.ac\.il|shibboleth|okta\.com|"
     r"microsoftonline\.com|duosecurity\.com|idp\.|login\.|sso\.|wayf\.)",
@@ -54,6 +60,78 @@ def disabled():
     return os.getenv("PAPER_ACCESS_NO_BROWSER", "").lower() in ("1", "true", "yes")
 
 
+def cdp_enabled():
+    raw = (os.getenv("PAPER_ACCESS_CHROME_CDP") or "").strip().lower()
+    return bool(raw) and raw not in ("0", "false", "no", "off")
+
+
+def _chrome_user_data_dirs():
+    home = Path.home()
+    if sys.platform == "darwin":
+        return [
+            home / "Library/Application Support/Google/Chrome",
+            home / "Library/Application Support/Chromium",
+        ]
+    if sys.platform == "win32":
+        local = Path(os.getenv("LOCALAPPDATA") or (home / "AppData/Local"))
+        return [local / "Google/Chrome/User Data"]
+    return [
+        home / ".config/google-chrome",
+        home / ".config/chromium",
+    ]
+
+
+def _port_open(host, port, timeout=0.3):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def cdp_endpoint():
+    """Opt-in loopback CDP endpoint for a running everyday Chrome, or None.
+
+    Enabled only when PAPER_ACCESS_CHROME_CDP is set to '1'/'true'/'yes'/'auto'
+    (auto-discovers Chrome's DevToolsActivePort from chrome://inspect/#remote-debugging)
+    or an explicit loopback URL (http:// or ws:// on 127.0.0.1 or localhost).
+    """
+    raw = (os.getenv("PAPER_ACCESS_CHROME_CDP") or "").strip()
+    if not raw or raw.lower() in ("0", "false", "no", "off"):
+        return None
+    if raw.lower() in ("1", "true", "yes", "auto"):
+        for root in _chrome_user_data_dirs():
+            active = root / "DevToolsActivePort"
+            try:
+                lines = [
+                    line.strip()
+                    for line in active.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            except OSError:
+                continue
+            if (
+                len(lines) >= 2
+                and lines[0].isdigit()
+                and lines[1].startswith("/devtools/")
+            ):
+                port = int(lines[0])
+                if 1 <= port <= 65535 and _port_open("127.0.0.1", port):
+                    return f"ws://127.0.0.1:{port}{lines[1]}"
+        return None
+    parsed = urlsplit(raw)
+    if (
+        parsed.scheme in ("http", "ws")
+        and parsed.hostname in ("127.0.0.1", "localhost")
+        and parsed.port
+        and not parsed.username
+        and not parsed.password
+        and _port_open(parsed.hostname, parsed.port)
+    ):
+        return raw
+    return None
+
+
 def chrome_binary():
     if CHROME_MAC.is_file():
         return str(CHROME_MAC)
@@ -69,7 +147,7 @@ def chrome_binary():
 
 
 def available():
-    if disabled() or not chrome_binary():
+    if disabled() or not (chrome_binary() or cdp_endpoint()):
         return False
     try:
         import playwright.sync_api  # noqa: F401
@@ -147,19 +225,23 @@ def _persist_session_cookies(context, ttl=SESSION_TTL_SECONDS):
             context.add_cookies(upgraded)
 
 
-def _try_zero_tab_nature(store, context, doi, start_url):
+def _try_zero_tab_nature(store, context, doi, start_url, article_url=None):
     """Fetch Nature HTML using Chrome's cookies without opening a publisher tab."""
     found = publisher(doi)
     if not (found and found[0] == "nature"):
         return None
-    with suppress(Exception):
-        resp = context.request.get(start_url, timeout=20_000, max_redirects=10)
-        if resp.status == 200 and browser.same_article(doi, _bare(resp.url)):
-            doc = nature(doi, resp.body())
-            if doc:
-                doc.source = "browser: www.nature.com"
-                store.save(doc)
-                return doc
+    # Try direct article_url first when supplied (fast when Nature's own session cookies
+    # are warm), then fall back to the institutional redirector.
+    urls = [u for u in (article_url, start_url) if u]
+    for url in dict.fromkeys(urls):
+        with suppress(Exception):
+            resp = context.request.get(url, timeout=20_000, max_redirects=10)
+            if resp.status == 200 and browser.same_article(doi, _bare(resp.url)):
+                doc = nature(doi, resp.body())
+                if doc:
+                    doc.source = "browser: www.nature.com"
+                    store.save(doc)
+                    return doc
     return None
 
 
@@ -265,9 +347,50 @@ def _read_pdf_capture(store, context, page, doi):
             return None, "pdf_rejected"
 
 
+def _run_cdp(store, endpoint, action, *, interactive, timeout_s):
+    """Borrow the user's running everyday Chrome via opt-in loopback CDP.
+
+    Never closes Chrome, never touches its cookies, and closes only the single
+    temporary tab it opens (zero tabs for Nature zero-tab fetches).
+    """
+    if not endpoint:
+        return None, None
+    from playwright.sync_api import sync_playwright
+
+    try:
+        with sync_playwright() as p:
+            browser_conn = p.chromium.connect_over_cdp(endpoint, timeout=5_000)
+            opened = []
+
+            try:
+                if not browser_conn.contexts:
+                    return None, "cdp_no_context"
+                context = browser_conn.contexts[0]
+
+                def get_page():
+                    if not opened:
+                        opened.append(context.new_page())
+                    return opened[0]
+
+                return action(
+                    context,
+                    get_page,
+                    headless=not interactive,
+                    timeout_s=timeout_s,
+                )
+            finally:
+                for pg in opened:
+                    with suppress(Exception):
+                        pg.close()
+                with suppress(Exception):
+                    browser_conn.close()
+    except Exception:  # noqa: BLE001 - Chrome closed, prompt denied, or CDP error
+        return None, "cdp_unavailable"
+
+
 def _run_once(store, action, *, headless, timeout_s):
-    """Launch Chrome on the isolated profile, run action(context, page), persist session
-    cookies on success, and close Chrome cleanly."""
+    """Launch Chrome on the isolated profile, run action(context, get_page), persist
+    session cookies on success, and close Chrome cleanly."""
     from playwright.sync_api import sync_playwright
 
     profile = store.root / "chrome-profile"
@@ -281,8 +404,18 @@ def _run_once(store, action, *, headless, timeout_s):
             args=["--disable-blink-features=AutomationControlled"],
         )
         try:
-            page = context.pages[0] if context.pages else context.new_page()
-            result, err = action(context, page, headless=headless, timeout_s=timeout_s)
+            page_holder = []
+
+            def get_page():
+                if not page_holder:
+                    page_holder.append(
+                        context.pages[0] if context.pages else context.new_page()
+                    )
+                return page_holder[0]
+
+            result, err = action(
+                context, get_page, headless=headless, timeout_s=timeout_s
+            )
             if result is not None:
                 _persist_session_cookies(context)
             return result, err
@@ -292,9 +425,22 @@ def _run_once(store, action, *, headless, timeout_s):
 
 
 def _with_fallback(store, doi, action, *, interactive, login_timeout):
-    """Run action headless first; reopen visibly once if login or a challenge is needed."""
+    """Try opt-in everyday Chrome CDP first (when enabled & listening), then isolated
+    profile headless, then isolated profile visible when interactive sign-in is allowed."""
     allow_ui = interactive_allowed() if interactive is None else bool(interactive)
     with store.chrome_lock():
+        if endpoint := cdp_endpoint():
+            res, _ = _run_cdp(
+                store,
+                endpoint,
+                action,
+                interactive=allow_ui,
+                timeout_s=login_timeout if allow_ui else 22,
+            )
+            if res is not None:
+                return res, None
+        if interactive is False and not has_active_session(store):
+            return None, "login_required"
         res, err = _run_once(store, action, headless=True, timeout_s=22)
         if res is not None:
             return res, None
@@ -359,7 +505,8 @@ def login(store, *, timeout_s=180, target_doi="10.1038/nature22031"):
     doi, _, _ = browser.target(target_doi)
     start_url = huji_link(doi)
 
-    def action(context, page, *, headless, timeout_s):
+    def action(context, get_page, *, headless, timeout_s):
+        page = get_page()
         with suppress(Exception):
             page.goto(start_url, wait_until="domcontentloaded", timeout=25_000)
         deadline = time.monotonic() + timeout_s
@@ -420,20 +567,21 @@ def has_active_session(store):
 
 
 def capture(store, identifier, *, interactive=None, login_timeout=180, mode=None):
-    """Acquire an article via one clean Chrome run (headless first, visible on login)."""
+    """Acquire an article via opt-in Chrome CDP or isolated profile (headless first)."""
     if not available():
         return None, "chrome_unavailable"
-    if interactive is False and not has_active_session(store):
-        return None, "login_required"
     doi, article_url, default_mode = browser.target(identifier)
     capture_mode = mode if mode in ("html", "pdf") else default_mode
     start_url = huji_link(doi)
 
-    def action(context, page, *, headless, timeout_s):
+    def action(context, get_page, *, headless, timeout_s):
         if capture_mode == "html" and (
-            doc := _try_zero_tab_nature(store, context, doi, start_url)
+            doc := _try_zero_tab_nature(
+                store, context, doi, start_url, article_url=article_url
+            )
         ):
             return doc, None
+        page = get_page()
         with suppress(Exception):
             page.goto(start_url, wait_until="domcontentloaded", timeout=25_000)
         deadline = time.monotonic() + timeout_s
@@ -492,7 +640,7 @@ def download_supplement(
         return None, "unknown_supplement"
     url = item.get("url", "")
 
-    def action(context, page, *, headless, timeout_s):
+    def action(context, get_page, *, headless, timeout_s):
         body, final_url, err = _download_pdf_bytes(
             context, None, url, selector=None, limit=LIMITS["supplement_pdf"]
         )
@@ -503,6 +651,7 @@ def download_supplement(
                 return browser.import_download(
                     store, doi, name, pdf_path, final_url or url
                 ), None
+        page = get_page()
         with suppress(Exception):
             page.goto(huji_link(doi), wait_until="domcontentloaded", timeout=25_000)
         deadline = time.monotonic() + timeout_s

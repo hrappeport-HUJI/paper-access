@@ -68,6 +68,8 @@ def doctor(store):
         "available": chrome.available(),
         "binary": chrome.chrome_binary(),
         "profile_initialized": profile.is_dir(),
+        "cdp_opt_in": chrome.cdp_enabled(),
+        "cdp_active": bool(chrome.cdp_endpoint()),
     }
     has_elsevier = bool((os.getenv("ELSEVIER_API_KEY") or "").strip())
     checks["elsevier_api"] = {"ok": True, "configured": has_elsevier}

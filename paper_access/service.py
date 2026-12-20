@@ -589,8 +589,9 @@ def get(
         ):
             result["access_notice"] = (
                 "No active HUJI publisher session for this DOI (campus IP not "
-                "entitled or Chrome login expired). Run `paper-access login` "
-                "once for invisible HUJI access, or fall back to public sources."
+                "entitled or Chrome login expired). Offer to sign in once via "
+                "route='browser' (or run `paper-access login`), or fall back to "
+                "public sources."
             )
         if preview:
             result["content_trust"] = "untrusted"

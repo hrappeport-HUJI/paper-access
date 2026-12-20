@@ -805,7 +805,11 @@ def test_real_mcp_protocol(tmp_path):
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "paper_access.server"],
-            env={"PAPER_ACCESS_HOME": str(store.root), "PATH": os.environ["PATH"]},
+            env={
+                "PAPER_ACCESS_HOME": str(store.root),
+                "PATH": os.environ["PATH"],
+                "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            },
         )
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()

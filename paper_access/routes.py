@@ -13,7 +13,15 @@ import requests
 from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 
-from .documents import elsevier, jats, nature, normalize, pdf_document, pdftotext
+from .documents import (
+    elsevier,
+    jats,
+    nature,
+    nature_preview,
+    normalize,
+    pdf_document,
+    pdftotext,
+)
 from .publishers import (
     ELSEVIER_API,
     EUROPE_PMC,
@@ -134,13 +142,21 @@ def elsevier_api(doi):
     return elsevier(doi, raw)
 
 
-def campus(doi):
+def campus(doi, notes=None):
     if doi.startswith("10.1016/"):
         return elsevier_api(doi)
     found = publisher(doi)
     if not found or not found[1]["campus"]:
         return None
-    return nature(doi, download(article_url(doi)))
+    raw = download(article_url(doi))
+    doc = nature(doi, raw)
+    if doc:
+        return doc
+    if notes is not None and (prev := nature_preview(doi, raw)):
+        notes["preview"] = prev
+        if prev.get("paywalled"):
+            notes["campus_reason"] = "paywall_preview"
+    return None
 
 
 def pmc_cloud(doi, pmcid, notes=None):

@@ -1,0 +1,132 @@
+"""Tests for supplement page addressing, public Nature preview, and fast cookie check."""
+
+import sqlite3
+import time
+
+from paper_access import chrome, routes
+from paper_access.documents import Document, nature, nature_preview
+from paper_access.library import Store
+from paper_access.service import get
+
+DOI = "10.1038/s41586-026-99999-x"
+PAYWALL_HTML = b"""<!doctype html><html><head>
+<meta name="citation_doi" content="10.1038/s41586-026-99999-x">
+<meta name="citation_title" content="Warming accelerates resistance in soils">
+<meta name="dc.type" content="Article">
+</head><body>
+<div data-test="access-options">This is a preview of subscription content</div>
+<section data-title="Abstract"><p>Long-term warming increases antibiotic resistance genes.</p></section>
+<div data-test="supp-item"><h3>Extended Data Fig. 2</h3><p>Effects of warming on ARG diversity across plots.</p></div>
+<section data-title="Supplementary information">
+  <a href="https://static-content.springer.com/esm/art%3A10.1038%2Fs41586-026-99999-x/MediaObjects/41586_2026_99999_MOESM1_ESM.pdf">Supplementary Information</a>
+</section>
+</body></html>"""
+
+
+def test_nature_preview_surfaces_public_info_without_faking_body(tmp_path, monkeypatch):
+    assert nature(DOI, PAYWALL_HTML) is None
+    prev = nature_preview(DOI, PAYWALL_HTML)
+    assert prev is not None
+    assert prev["paywalled"] is True
+    assert prev["article_type"] == "Article"
+    assert len(prev["extended_data"]) == 1
+    assert len(prev["supplements"]) == 1
+
+    store = Store(tmp_path)
+    monkeypatch.setattr(routes, "download", lambda url, **kw: PAYWALL_HTML)
+    monkeypatch.setattr("paper_access.service.open_text", lambda *a, **kw: None)
+    monkeypatch.setattr("paper_access.service.alternatives", lambda *a, **kw: [])
+    monkeypatch.setattr(chrome, "available", lambda: False)
+
+    ov = get(store, DOI, "overview", budget=800, route="auto")
+    assert ov["status"] == "unresolved"
+    assert ov["issues"]["campus"] == "paywall_preview"
+    assert ov["article_type"] == "Article"
+    assert "warming increases" in ov["public_abstract"].lower()
+    assert ov["public_extended_data"] == ["Extended Data Figure 2"]
+    assert ov["supplements_found"] == 1
+
+    ed = get(store, DOI, "Extended Data Figure 2", budget=800, route="auto")
+    assert ed["status"] == "unresolved"
+    assert "ARG diversity" in ed["public_excerpt"]
+
+    supps = get(store, DOI, "supplements", budget=800, route="auto")
+    assert "41586_2026_99999_MOESM1_ESM.pdf" in supps["items"][0]["url"]
+
+
+def test_supplement_page_syntax_and_out_of_range_hint(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    pdf_path = tmp_path / "demo_sm.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 dummy supplement bytes")
+    doi = "10.1126/science.demo123"
+    store.save(
+        Document(doi, "Demo", "local", "published", [["Page 1", "Body text." * 40]])
+    )
+    monkeypatch.setattr(
+        store,
+        "library",
+        lambda: {
+            doi: {
+                "supplements": [{"file": "demo_sm.pdf"}],
+                "supp_paths": {"demo_sm.pdf": str(pdf_path)},
+            }
+        },
+    )
+    monkeypatch.setattr(
+        "paper_access.service.pdftotext",
+        lambda raw, timeout=12: [
+            "First page materials and methods.",
+            "Second page strain concentrations 50 ug/ml.",
+        ],
+    )
+
+    p2 = get(store, doi, "supplement 1 page 2", budget=600, route="offline")
+    assert p2["status"] == "supplement_text"
+    assert p2["supplement_pages"] == 2
+    assert "50 ug/ml" in p2["text"]
+    assert "First page" not in p2["text"]
+
+    p1 = get(store, doi, "supplement:demo_sm.pdf page 1", budget=600, route="offline")
+    assert p1["status"] == "supplement_text"
+    assert "First page" in p1["text"]
+    assert "50 ug/ml" not in p1["text"]
+
+    oob = get(store, doi, "supplement 1 page 9", budget=600, route="offline")
+    assert oob["status"] == "part_not_found"
+    assert oob["reason"] == "page_not_found"
+    assert "2 text page(s)" in oob["hint"]
+
+
+def test_chrome_fast_cookie_check_skips_headless_when_expired(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    calls = []
+    monkeypatch.setattr(chrome, "available", lambda: True)
+    monkeypatch.setattr(
+        chrome,
+        "_run_once",
+        lambda *a, **kw: (calls.append(1), (None, "login_required"))[1],
+    )
+
+    # Uninitialized profile -> fast login_required without launching Chrome
+    doc, err = chrome.capture(store, DOI, interactive=False)
+    assert doc is None and err == "login_required" and calls == []
+
+    # Expired HUJI cookie -> still skips launching Chrome
+    db = store.root / "chrome-profile" / "Default" / "Cookies"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, expires_utc INTEGER)")
+    con.execute("INSERT INTO cookies VALUES ('.idp.cc.huji.ac.il', 'SimpleSAML', 100)")
+    con.commit()
+    con.close()
+    doc, err = chrome.capture(store, DOI, interactive=False)
+    assert doc is None and err == "login_required" and calls == []
+
+    # Unexpired HUJI cookie -> launches headless Chrome
+    future_us = int((time.time() + 11_644_473_600 + 3600) * 1_000_000)
+    con = sqlite3.connect(db)
+    con.execute("UPDATE cookies SET expires_utc = ?", (future_us,))
+    con.commit()
+    con.close()
+    doc, err = chrome.capture(store, DOI, interactive=False)
+    assert doc is None and err == "login_required" and calls == [1]

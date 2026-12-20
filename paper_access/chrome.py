@@ -20,6 +20,7 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -382,10 +383,48 @@ def login(store, *, timeout_s=180, target_doi="10.1038/nature22031"):
         return res if res is not None else {"status": err or "login_failed"}
 
 
+AUTH_COOKIE_HOSTS = (
+    "huji",
+    "openathens",
+    "nature.com",
+    "springer",
+    "science.org",
+    "pnas.org",
+    "sciencedirect",
+    "elsevier",
+    "cell.com",
+)
+
+
+def has_active_session(store):
+    """Fast (~2 ms) read-only metadata check: does Chrome's profile hold any unexpired
+    institutional/publisher cookie? Reads only host_key and expires_utc, never values."""
+    db = store.root / "chrome-profile" / "Default" / "Cookies"
+    if not db.is_file():
+        return False
+    now_us = int((time.time() + 11_644_473_600) * 1_000_000)
+    clauses = " OR ".join("host_key LIKE ?" for _ in AUTH_COOKIE_HOSTS)
+    params = [now_us, *[f"%{h}%" for h in AUTH_COOKIE_HOSTS]]
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
+        try:
+            row = con.execute(
+                f"SELECT 1 FROM cookies WHERE expires_utc > ? AND ({clauses}) LIMIT 1",
+                params,
+            ).fetchone()
+            return row is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return True
+
+
 def capture(store, identifier, *, interactive=None, login_timeout=180, mode=None):
     """Acquire an article via one clean Chrome run (headless first, visible on login)."""
     if not available():
         return None, "chrome_unavailable"
+    if interactive is False and not has_active_session(store):
+        return None, "login_required"
     doi, article_url, default_mode = browser.target(identifier)
     capture_mode = mode if mode in ("html", "pdf") else default_mode
     start_url = huji_link(doi)

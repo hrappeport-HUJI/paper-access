@@ -278,6 +278,57 @@ def nature(doi, data):
     )
 
 
+def nature_preview(doi, data):
+    """Extract publicly visible metadata, Extended Data captions, and supplement links
+    from a Nature page whose full body is paywalled or non-article (e.g. Journal Club).
+    Never claims a verified body; only surfaces what Nature serves publicly."""
+    s = BeautifulSoup(data, "lxml")
+    tag = s.select_one('meta[name="citation_doi"]')
+    title = s.select_one('meta[name="citation_title"]')
+    if not tag or not title or tag.get("content", "").lower() != doi:
+        return None
+    art_type = None
+    if tmeta := s.select_one('meta[name="dc.type"]'):
+        art_type = clean(tmeta.get("content", ""))
+    if not art_type and (li := s.select_one("li.c-article-identifiers__item")):
+        art_type = clean(li.get_text(" ", strip=True))
+    paywalled = "preview of subscription content" in s.get_text(
+        " ", strip=True
+    ).lower() or bool(s.select_one('[data-test="access-options"]'))
+    abstract = ""
+    if abs_sec := s.select_one('section[data-title="Abstract"]'):
+        paras = [clean(p.get_text(" ", strip=True)) for p in abs_sec.select("p")]
+        abstract = "\n".join(p for p in paras if p)[:1800]
+    extended = []
+    seen = set()
+    for item in s.select('[data-test="supp-item"]'):
+        head = item.select_one("h3")
+        label = figure_label(head.get_text(" ", strip=True)) if head else None
+        if label and label.startswith("Extended Data") and label not in seen:
+            seen.add(label)
+            extended.append([label, clean(item.get_text(" ", strip=True))])
+    supplements = {}
+    for node in s.select("section[data-title]"):
+        if node["data-title"].lower() in (
+            "supplementary information",
+            "supplementary material",
+        ):
+            for a in node.select("a[href]"):
+                if supplement_origin(doi, a["href"]) == "nature":
+                    supplements[a["href"]] = {
+                        "label": clean(a.get_text(" ", strip=True))[:150],
+                        "url": a["href"],
+                    }
+    return {
+        "title": clean(title["content"])[:240],
+        "article_type": art_type or "",
+        "paywalled": paywalled,
+        "abstract": abstract,
+        "extended_data": extended,
+        "supplements": list(supplements.values()),
+    }
+
+
 def _local(node):
     tag = node.tag if isinstance(node.tag, str) else ""
     return tag.rsplit("}", 1)[-1]

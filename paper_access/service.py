@@ -22,14 +22,24 @@ from .documents import (
 )
 from .library import SLOTS, read_json, safe_write, slot_of
 from .publishers import LIMITS, article_url, file_name, publisher, supplement_origin
-from .routes import alternatives, attempt, campus, download, huji_link, open_text
+from .routes import (
+    alternatives,
+    attempt,
+    campus,
+    download,
+    huji_link,
+    open_text,
+)
+from .routes import campus as _routes_campus
 
 count = tokens.count
 ROUTES = ("auto", "offline", "open", "campus", "browser")
 PAGE = re.compile(r"page \d+")
-SUPPLEMENT = re.compile(r"supplement ([1-9][0-9]{0,3})")
-# supplement:<exact filename> addresses one record without depending on its number.
-SUPPLEMENT_FILE = re.compile(r"(?i:supplement):\s*(\S.{0,199})")
+SUPPLEMENT = re.compile(r"supplement ([1-9][0-9]{0,3})(?: page ([1-9][0-9]{0,4}))?")
+# supplement:<exact filename> [page N] addresses one record without depending on its number.
+SUPPLEMENT_FILE = re.compile(
+    r"(?i:supplement):\s*(\S.*?)(?:\s+(?i:page)\s+([1-9][0-9]{0,4}))?\s*$"
+)
 # <edition slot>:<revision>:<part hash>:<offset>
 CURSOR = re.compile(
     r"(browser|campus|local|open|none):([0-9a-f]{16}):([0-9a-f]{8}):(\d{1,9})"
@@ -66,7 +76,16 @@ def part_hash(key):
     return hashlib.sha256(key.encode()).hexdigest()[:8]
 
 
-def resolve(store, doi, row, route, *, allow_open_pdf=True, allow_browser=True):
+def resolve(
+    store,
+    doi,
+    row,
+    route,
+    *,
+    allow_open_pdf=True,
+    allow_browser=True,
+    preview_out=None,
+):
     """(document, via, problems). Cached editions first, then permitted network routes.
 
     A retraction reported on a network route is remembered for the DOI even without a body.
@@ -104,7 +123,11 @@ def resolve(store, doi, row, route, *, allow_open_pdf=True, allow_browser=True):
                     )
                     if not ((found and found[1]["campus"]) or is_elsevier):
                         continue
-                    fetch = campus
+
+                    def fetch(d, notes=notes):
+                        if campus is _routes_campus:
+                            return campus(d, notes=notes)
+                        return campus(d)
                 else:
 
                     def fetch(d, notes=notes):
@@ -113,10 +136,14 @@ def resolve(store, doi, row, route, *, allow_open_pdf=True, allow_browser=True):
                 doc, error = attempt(fetch, doi)
                 if notes.get("retraction_source"):
                     store.mark_retracted(doi, notes["retraction_source"])
+                if notes.get("preview") and preview_out is not None:
+                    preview_out.update(notes["preview"])
                 if doc:
                     store.save(doc)
                     return doc, doc.source, problems
-                problems[name] = error or "no_verified_body"
+                problems[name] = (
+                    error or notes.get("campus_reason") or "no_verified_body"
+                )
     # Browser capture runs outside store.lock(doi) to keep lock ordering chrome_lock -> lock(doi).
     # route="auto" stays strictly invisible (headless only) so lit searches never pop windows.
     if route in ("auto", "browser") and allow_browser and chrome.available():
@@ -134,7 +161,7 @@ def pinned(store, doi, row, slot):
     return store.cached(doi, slot) if slot in SLOTS else None
 
 
-def manifest(doi, doc, row):
+def manifest(doi, doc, row, preview=None):
     """Remote records of the edition first, then indexed local files. Never merged.
 
     A local record may carry an index key when two folders hold files of the same name.
@@ -145,12 +172,15 @@ def manifest(doi, doc, row):
             slot_of(doc.source)
         )
     items = []
-    for item in doc.supplements if doc else []:
+    remote_supps = (
+        doc.supplements if doc else (preview.get("supplements", []) if preview else [])
+    )
+    for item in remote_supps:
         if item.get("local"):
             continue  # Legacy local editions embedded indexed files.
         url = item.get("url")
         origin = supplement_origin(doi, url) if url else None
-        items.append({**item, "supp_source": origin or default})
+        items.append({**item, "supp_source": origin or default or "nature"})
     for item in row.get("supplements", []):
         entry = {"file": item["file"], "local": True, "supp_source": "local"}
         if item.get("key"):
@@ -372,6 +402,11 @@ def _read_supplement(store, doi, item, row, route, browser_pdf):
 # Fields a response can lose, in this order, before a budget is declared too small.
 OPTIONAL = (
     "hint",
+    "public_abstract",
+    "public_extended_data",
+    "public_excerpt",
+    "article_type",
+    "supplement_pages",
     "cursor_slot",
     "cursor_revision",
     "authors",
@@ -440,10 +475,16 @@ def get(
     bound = part_hash(key)
     number = SUPPLEMENT.fullmatch(key)
     named = SUPPLEMENT_FILE.fullmatch(part.strip())
+    supp_page = (
+        int(number[2])
+        if (number and number[2])
+        else (int(named[2]) if (named and named[2]) else None)
+    )
     row = store.library().get(doi)
     row = row if isinstance(row, dict) else {}
     # Set once the response is bound to resumable content: (slot, revision, offset).
     resume = {}
+    preview = {}
 
     def mark(result, end):
         if end is None:
@@ -510,13 +551,13 @@ def get(
             return changed(slot, wanted, doc=doc)
     else:
         wanted = None
-        doc, via, issues = resolve(store, doi, row, route)
+        doc, via, issues = resolve(store, doi, row, route, preview_out=preview)
         if doc and PAGE.fullmatch(key) and not evidence(doc, key):
             # Rendered and repository editions lack PDF pages. Use a paginated edition.
             doc, via = page_edition(store, doi, row, key, doc, via)
     slot = slot_of(doc.source) if doc else "none"
     article_revision = doc.revision[:16] if doc else ""
-    extras = manifest(doi, doc, row)
+    extras = manifest(doi, doc, row, preview=preview or None)
     result = {
         "doi": doi,
         "status": "body" if doc else "unresolved",
@@ -541,6 +582,32 @@ def get(
                 result[name] = str(row[name])[:200]
     else:
         result.update(huji=huji_link(doi), issues=issues)
+        if preview:
+            result["content_trust"] = "untrusted"
+            if preview.get("title"):
+                result["title"] = preview["title"]
+            if preview.get("article_type"):
+                result["article_type"] = preview["article_type"]
+            if key == "overview":
+                if preview.get("abstract"):
+                    result["public_abstract"] = preview["abstract"]
+                if preview.get("extended_data"):
+                    result["public_extended_data"] = [
+                        h for h, _ in preview["extended_data"]
+                    ]
+            elif (
+                label := figure_label(
+                    re.sub(r"(\d)[a-z]$", r"\1", part.strip(), flags=re.IGNORECASE),
+                    True,
+                )
+            ) and preview.get("extended_data"):
+                hit = [
+                    body
+                    for h, body in preview["extended_data"]
+                    if figure_label(h) == label
+                ]
+                if hit:
+                    result["public_excerpt"] = hit[0]
         if route != "offline" and publisher(doi):
             result["browser_url"] = article_url(doi)
             if route == "browser":
@@ -616,6 +683,10 @@ def get(
             # The file a cursor pointed at is gone or renumbered.
             if wanted:
                 return changed(slot, wanted, doc=doc)
+            result["hint"] = (
+                "Call part='supplements' first, then request supplement N, "
+                "supplement N page P, or supplement:<filename>."
+            )
         else:
             index = matches[0]
             item = extras[index]
@@ -644,10 +715,26 @@ def get(
                     content_trust="untrusted",
                     supplement_source=record["source"],
                     supplement_revision=revision,
+                    supplement_pages=len(record["pages"]),
                 )
                 if record.get("truncated"):
                     result["supplement_truncated"] = True
-                sections = record["pages"]
+                if supp_page is not None:
+                    target_label = f"supplement page {supp_page}"
+                    sections = [
+                        pair
+                        for pair in record["pages"]
+                        if pair[0].casefold() == target_label
+                    ]
+                    if not sections:
+                        result["status"] = "part_not_found"
+                        result["reason"] = "page_not_found"
+                        result["hint"] = (
+                            f"Supplement has {len(record['pages'])} text page(s): "
+                            f"{record['pages'][0][0]} .. {record['pages'][-1][0]}"
+                        )
+                else:
+                    sections = record["pages"]
                 resume.update(slot=slot, revision=revision)
             elif wanted:
                 return changed(slot, wanted, doc=doc)
@@ -669,6 +756,10 @@ def get(
             sections = evidence(doc, part)
         if not sections:
             result["status"] = "part_not_found"
+            result["hint"] = (
+                "Try overview, full_text, Figure N, Extended Data Figure N, Page N, "
+                "find:<words>, supplements, supplement N, or supplement N page P."
+            )
 
     if sections:
         text = "\n\n".join(f"## {k}\n{v}" for k, v in sections)

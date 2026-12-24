@@ -398,6 +398,24 @@ def txt(node, skip=FLOATS):
 
 def jats(doi, data):
     root = fromstring(data)
+    if _local(root) == "pmc-articleset":
+        articles = [c for c in root if _local(c) == "article"]
+        root = next(
+            (
+                a
+                for a in articles
+                if (
+                    a.findtext("./front/article-meta/article-id[@pub-id-type='doi']")
+                    or ""
+                )
+                .strip()
+                .lower()
+                == doi
+            ),
+            articles[0] if articles else None,
+        )
+        if root is None:
+            return None
     meta = root.find("./front/article-meta")
     body = root.find("body")
     if (

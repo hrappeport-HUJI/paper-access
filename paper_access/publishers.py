@@ -48,6 +48,8 @@ PUBLISHERS = {
 }
 
 PMC_BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com/"
+PMC_EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+PMC_IDCONV = "https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/"
 EUROPE_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/"
 ELSEVIER_API = "https://api.elsevier.com/content/article/doi/"
 PREPRINT_HOSTS = {"www.biorxiv.org", "www.medrxiv.org"}
@@ -66,6 +68,7 @@ PROVIDERS = {
         "pmc.ncbi.nlm.nih.gov",
         "www.ncbi.nlm.nih.gov",
         "cdn.ncbi.nlm.nih.gov",
+        "eutils.ncbi.nlm.nih.gov",
         "pmc-oa-opendata.s3.amazonaws.com",
     },
     "rxiv": {

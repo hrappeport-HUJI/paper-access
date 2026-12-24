@@ -230,3 +230,94 @@ def test_cdp_opt_in_discovery_loopback_validation_and_fallback(tmp_path, monkeyp
     assert (
         iso_calls == []
     )  # Empty isolated profile still fast-skips without launching Chrome
+
+
+def test_jats_unwraps_pmc_articleset_and_rejects_restricted():
+    from paper_access.documents import jats
+
+    body = "Experimental methods and quantitative results for soil isolates. " * 40
+    xml = (
+        f'<?xml version="1.0"?><pmc-articleset><article article-type="research-article">'
+        f"<front><article-meta>"
+        f'<article-id pub-id-type="doi">{DOI}</article-id>'
+        f'<article-id pub-id-type="pmcid">PMC7574746</article-id>'
+        f"<title-group><article-title>Soil study</article-title></title-group>"
+        f"</article-meta></front>"
+        f"<body><sec><title>Results</title><p>{body}</p></sec></body>"
+        f"</article></pmc-articleset>"
+    ).encode()
+    doc = jats(DOI, xml)
+    assert doc is not None
+    assert doc.title == "Soil study"
+    assert any(h == "Results" for h, _ in doc.sections)
+
+    # Publisher-restricted PMC article without <body> returns None
+    restricted = (
+        f"<pmc-articleset><article><front><article-meta>"
+        f'<article-id pub-id-type="doi">{DOI}</article-id>'
+        f"<title-group><article-title>Soil study</article-title></title-group>"
+        f"</article-meta></front><!-- publisher disallows XML --></article></pmc-articleset>"
+    ).encode()
+    assert jats(DOI, restricted) is None
+
+    # Error element or wrong DOI returns None
+    err_xml = b'<pmc-articleset><error id="1">Not available</error></pmc-articleset>'
+    assert jats(DOI, err_xml) is None
+    assert jats("10.1038/other-doi", xml) is None
+
+
+def test_open_text_uses_ncbi_pmc_when_s3_misses_or_europe_pmc_times_out(monkeypatch):
+    import json
+
+    body = "Detailed experimental protocol and statistical analysis for isolates. " * 40
+    articleset = (
+        f"<pmc-articleset><article><front><article-meta>"
+        f'<article-id pub-id-type="doi">{DOI}</article-id>'
+        f'<article-id pub-id-type="pmcid">PMC7574746</article-id>'
+        f"<title-group><article-title>Soil study</article-title></title-group>"
+        f"</article-meta></front>"
+        f"<body><sec><title>Methods</title><p>{body}</p></sec></body>"
+        f"</article></pmc-articleset>"
+    ).encode()
+
+    # 1. OpenAlex has PMCID, pmc_cloud misses -> pmc_eutils succeeds without hitting europe_pmc
+    seen = []
+
+    def fake_download(url, params=None, **kw):
+        seen.append((url, params))
+        if url == routes.PMC_EUTILS:
+            return articleset
+        if url == routes.PMC_IDCONV:
+            return json.dumps(
+                {"records": [{"doi": DOI, "pmcid": "PMC7574746"}]}
+            ).encode()
+        raise AssertionError(f"unexpected download: {url}")
+
+    monkeypatch.setattr(routes, "download", fake_download)
+    monkeypatch.setattr(routes, "pmc_cloud", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        routes,
+        "europe_pmc",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("europe_pmc not needed")),
+    )
+    monkeypatch.setattr(
+        routes,
+        "openalex",
+        lambda doi: {
+            "ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/7574746"}
+        },
+    )
+    doc = routes.open_text(DOI)
+    assert doc is not None
+    assert doc.source == "NCBI PMC PMC7574746"
+    assert seen == [
+        (routes.PMC_EUTILS, {"db": "pmc", "id": "PMC7574746", "retmode": "xml"})
+    ]
+
+    # 2. OpenAlex has no PMCID -> ncbi_pmc resolves via PMC_IDCONV and fetches via pmc_eutils
+    seen.clear()
+    monkeypatch.setattr(routes, "openalex", lambda doi: {"ids": {}})
+    doc2 = routes.open_text(DOI)
+    assert doc2 is not None
+    assert doc2.source == "NCBI PMC PMC7574746"
+    assert [u for u, _ in seen] == [routes.PMC_IDCONV, routes.PMC_EUTILS]

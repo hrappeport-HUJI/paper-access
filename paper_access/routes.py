@@ -28,6 +28,8 @@ from .publishers import (
     LIMITS,
     OPEN_PDF_HOSTS,
     PMC_BUCKET,
+    PMC_EUTILS,
+    PMC_IDCONV,
     PREPRINT_HOSTS,
     SAFE_FILE,
     article_url,
@@ -201,6 +203,38 @@ def pmc_cloud(doi, pmcid, notes=None):
     return doc
 
 
+def pmc_eutils(doi, pmcid):
+    """Fetch JATS XML directly from NCBI E-utilities for a known PMCID."""
+    if not re.fullmatch(r"PMC\d+", pmcid):
+        return None
+    doc = jats(
+        doi,
+        download(
+            PMC_EUTILS,
+            {"db": "pmc", "id": pmcid, "retmode": "xml"},
+            limit=LIMITS["xml"],
+            reject_pdf=True,
+        ),
+    )
+    if doc:
+        doc.source = "NCBI PMC " + pmcid
+    return doc
+
+
+def ncbi_pmc(doi, notes=None):
+    """Resolve a PMCID via NCBI's ID Converter and fetch from NLM PMC / E-utilities."""
+    result = json.loads(download(PMC_IDCONV, {"ids": doi, "format": "json"}))
+    for rec in result.get("records") or []:
+        pmcid = rec.get("pmcid") or ""
+        if (rec.get("doi") or "").lower() == doi and re.fullmatch(r"PMC\d+", pmcid):
+            doc = quietly(pmc_cloud, doi, pmcid, notes) or quietly(
+                pmc_eutils, doi, pmcid
+            )
+            if doc:
+                return doc
+    return None
+
+
 def quietly(fn, *args):
     """Run one fallback. Only a DOI mismatch stops the remaining fallbacks."""
     try:
@@ -226,7 +260,10 @@ def open_text(doi, *, allow_open_pdf=True, notes=None):
     doc = None
     pmc = (record.get("ids") or {}).get("pmcid") or ""
     if m := re.search(r"(?:^|/)(?:PMC)?([0-9]+)/?$", pmc):
-        doc = quietly(pmc_cloud, doi, "PMC" + m[1], notes)
+        pmcid = "PMC" + m[1]
+        doc = quietly(pmc_cloud, doi, pmcid, notes) or quietly(pmc_eutils, doi, pmcid)
+    else:
+        doc = quietly(ncbi_pmc, doi, notes)
     # OpenAlex can miss open copies or merge published preprints, so check repositories directly.
     doc = doc or quietly(europe_pmc, doi, notes) or quietly(preprint, doi)
     if allow_open_pdf:
@@ -247,14 +284,18 @@ def europe_pmc(doi, notes=None):
         if (item.get("doi") or "").lower() == doi and re.fullmatch(r"PMC\d+", pmcid):
             doc = quietly(pmc_cloud, doi, pmcid, notes)
             if not doc and item.get("isOpenAccess") == "Y":
-                doc = jats(
-                    doi,
-                    download(
-                        EUROPE_PMC + pmcid + "/fullTextXML",
-                        limit=LIMITS["xml"],
-                        reject_pdf=True,
-                    ),
+                doc = quietly(
+                    lambda p=pmcid: jats(
+                        doi,
+                        download(
+                            EUROPE_PMC + p + "/fullTextXML",
+                            limit=LIMITS["xml"],
+                            reject_pdf=True,
+                        ),
+                    )
                 )
+            if not doc:
+                doc = quietly(pmc_eutils, doi, pmcid)
             if doc:
                 return doc
     return None

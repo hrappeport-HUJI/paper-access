@@ -309,7 +309,7 @@ def test_openalex_retraction_without_body_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "openalex", lambda doi: {"is_retracted": True})
     monkeypatch.setattr(routes, "alternatives", lambda doi: [])
     monkeypatch.setattr(service, "alternatives", lambda doi: [])
-    for name in ("europe_pmc", "preprint", "open_pdf"):
+    for name in ("ncbi_pmc", "europe_pmc", "preprint", "open_pdf"):
         monkeypatch.setattr(routes, name, lambda *a, **kw: None)
     store = Store(tmp_path)
     online = get(store, DOI, route="open")
@@ -550,6 +550,7 @@ def test_preprint_quotes_doi_and_isolates_servers(monkeypatch):
 def test_review_online_never_downloads_journal_pdfs(tmp_path, monkeypatch):
     record = {"best_oa_location": {"pdf_url": "https://arxiv.org/pdf/1.pdf"}}
     monkeypatch.setattr(routes, "openalex", lambda doi: record)
+    monkeypatch.setattr(routes, "ncbi_pmc", lambda *a: None)
     monkeypatch.setattr(routes, "europe_pmc", lambda *a: None)
     monkeypatch.setattr(routes, "preprint", lambda *a: None)
     calls = []

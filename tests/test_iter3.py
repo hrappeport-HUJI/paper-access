@@ -197,7 +197,7 @@ def test_alternatives_retry_persists_retraction(tmp_path, monkeypatch):
         return {"is_retracted": True, "locations": []}
 
     monkeypatch.setattr(routes, "openalex", openalex)
-    for name in ("europe_pmc", "preprint", "open_pdf"):
+    for name in ("ncbi_pmc", "europe_pmc", "preprint", "open_pdf"):
         monkeypatch.setattr(routes, name, lambda *a, **kw: None)
     store = Store(tmp_path)
     result = get(store, DOI, route="open")

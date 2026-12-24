@@ -652,6 +652,8 @@ def test_open_text_fallbacks(monkeypatch):
 
     monkeypatch.setattr(routes, "europe_pmc", europe)
     monkeypatch.setattr(routes, "pmc_cloud", broken_pmc)
+    monkeypatch.setattr(routes, "pmc_eutils", lambda *a, **kw: None)
+    monkeypatch.setattr(routes, "ncbi_pmc", lambda *a, **kw: None)
     for record in (
         {
             "ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC77"},
